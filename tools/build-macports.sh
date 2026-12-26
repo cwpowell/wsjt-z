@@ -57,7 +57,7 @@ unset CPATH LIBRARY_PATH CFLAGS CXXFLAGS LDFLAGS || true
 
 PORTS="cmake ninja pkgconfig gcc${GCC_VERSION} boost fftw-3 fftw-3-single \
 hamlib libusb libopus qt5-qtbase qt5-qtmultimedia qt5-qtserialport \
-qt5-qtwebsockets qt5-qttools qt5-sqlite-plugin"
+qt5-qtwebsockets qt5-sqlite-plugin"
 
 if [ -z "${SKIP_PORTS:-}" ]; then
   say "Installing MacPorts packages (asks for your password)"
@@ -78,6 +78,51 @@ done
 [ -n "$BOOST_DIR" ] || die "The MacPorts boost port is missing or inactive."
 
 mkdir -p "$WORK"
+
+# The Qt translation tools come in the qt5-qttools port. Another program in
+# that port needs all of clang-19, which takes hours to compile whenever
+# MacPorts has no ready-made copy for this Mac. So unless the port is already
+# installed, take just these tools from MacPorts' own ready-made package.
+LINGUIST="$QT/lib/cmake/Qt5LinguistTools"
+get_linguist () {
+  local ver rev arch url dir="$WORK/qttools" tool macros
+  ver="$("$MP/bin/port" -q info --version qt5-qttools | sed 's/^version: *//')"
+  rev="$("$MP/bin/port" -q info --revision qt5-qttools | sed 's/^revision: *//')"
+  arch="$(uname -m)"
+  url="https://packages.macports.org/qt5-qttools/qt5-qttools-${ver}_${rev}.darwin_$(uname -r | cut -d. -f1).$arch.tbz2"
+  echo "    $url"
+  rm -rf "$dir"
+  mkdir -p "$dir/files" "$dir/cmake"
+  curl -fsSL --retry 3 -o "$dir/qttools.tbz2" "$url" || return 1
+  tar -xjf "$dir/qttools.tbz2" -C "$dir/files" || return 1
+  macros="$(find "$dir/files" -name Qt5LinguistToolsMacros.cmake -type f | head -1)"
+  [ -n "$macros" ] || return 1
+  {
+    for tool in lrelease lupdate lconvert; do
+      tool="$(find "$dir/files" -path "*/bin/$tool" -type f | head -1)"
+      [ -x "$tool" ] || return 1
+      echo "if (NOT TARGET Qt5::${tool##*/})"
+      echo "  add_executable (Qt5::${tool##*/} IMPORTED)"
+      echo "  set_target_properties (Qt5::${tool##*/} PROPERTIES IMPORTED_LOCATION \"$tool\")"
+      echo "endif ()"
+    done
+    echo 'set (Qt5_LRELEASE_EXECUTABLE Qt5::lrelease)'
+    echo 'set (Qt5_LUPDATE_EXECUTABLE Qt5::lupdate)'
+    echo "include (\"$macros\")"
+  } >"$dir/cmake/Qt5LinguistToolsConfig.cmake"
+  printf 'set (PACKAGE_VERSION "%s")\nset (PACKAGE_VERSION_COMPATIBLE TRUE)\nset (PACKAGE_VERSION_EXACT TRUE)\n' \
+    "$ver" >"$dir/cmake/Qt5LinguistToolsConfigVersion.cmake"
+  "$(find "$dir/files" -path '*/bin/lrelease' -type f | head -1)" -version || return 1
+  LINGUIST="$dir/cmake"
+}
+if [ ! -f "$LINGUIST/Qt5LinguistToolsConfig.cmake" ]; then
+  say "Getting the Qt translation tools"
+  if ! get_linguist; then
+    [ -z "${CI:-}" ] || die "No ready-made qt5-qttools for this macOS version."
+    say "No ready-made copy: installing the qt5-qttools port, which can take hours"
+    sudo "$MP/bin/port" -N install qt5-qttools
+  fi
+fi
 if [ -n "$IN_TREE" ]; then
   say "Using the source in $SRC"
 else
@@ -121,6 +166,7 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DCMAKE_PREFIX_PATH="$QT;$MP" \
   -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
   -DQt5_DIR="$QT/lib/cmake/Qt5" \
+  -DQt5LinguistTools_DIR="$LINGUIST" \
   -DBoost_DIR="$BOOST_DIR" \
   -DWSJT_SKIP_MANPAGES=ON \
   -DWSJT_GENERATE_DOCS=OFF \
