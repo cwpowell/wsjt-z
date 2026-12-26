@@ -63,10 +63,13 @@ K4RemoteAudioCodec::K4RemoteAudioCodec() {
     library_.load();
   }
 #else
-  // Linux deployments provide libopus.so through the normal loader.
-  library_.setFileName(QStringLiteral("opus"));
-  if (!library_.load())
-    library_.setFileNameAndVersion(QStringLiteral("opus"), 0);
+  // The runtime package has only libopus.so.0; plain libopus.so comes with the
+  // developer package.
+  library_.setFileNameAndVersion(QStringLiteral("opus"), 0);
+  if (!library_.load()) {
+    library_.setFileName(QStringLiteral("opus"));
+    library_.load();
+  }
 #endif
   if (!library_.isLoaded()) {
     error_ = QStringLiteral("Could not load the packaged Xiph Opus runtime: %1")
