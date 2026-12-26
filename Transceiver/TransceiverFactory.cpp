@@ -4,6 +4,7 @@
 
 #include "HamlibTransceiver.hpp"
 #include "TCITransceiver.hpp"
+#include "K4RemoteTransceiver.hpp"
 #include "DXLabSuiteCommanderTransceiver.hpp"
 #include "HRDTransceiver.hpp"
 #include "EmulateSplitTransceiver.hpp"
@@ -31,6 +32,7 @@ namespace
       , HRDId
       , OmniRigOneId
       , OmniRigTwoId
+      , K4RemoteId
     };
 }
 
@@ -39,6 +41,7 @@ TransceiverFactory::TransceiverFactory ()
 {
   HamlibTransceiver::register_transceivers (&logger_, &transceivers_);
   TCITransceiver::register_transceivers (&logger_, &transceivers_, TCI1Id, TCI2Id);
+  K4RemoteTransceiver::register_transceiver (&transceivers_, K4RemoteId);
   DXLabSuiteCommanderTransceiver::register_transceivers (&logger_, &transceivers_, CommanderId);
   HRDTransceiver::register_transceivers (&logger_, &transceivers_, HRDId);
   
@@ -113,6 +116,23 @@ std::unique_ptr<Transceiver> TransceiverFactory::create (ParameterPack const& pa
           {
             result->moveToThread (target_thread);
           }
+      }
+      break;
+
+    case K4RemoteId:
+      {
+        // CAT, PTT and audio all share one K4 remote connection
+        result.reset (new K4RemoteTransceiver {
+            &logger_, params.k4_host, params.k4_port, params.k4_password,
+            params.k4_tls, params.k4_tls_identity, params.k4_encode_mode,
+            params.k4_streaming_latency, params.k4_calibrated_gain,
+            params.k4_has_calibration, params.k4_calibration_radio_context,
+            1});
+        if (target_thread)
+          {
+            result->moveToThread (target_thread);
+          }
+        return result;          // the K4 never uses the split emulator
       }
       break;
 

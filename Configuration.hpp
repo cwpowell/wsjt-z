@@ -99,6 +99,7 @@ public:
   bool restart_tci () const;
   bool tci_audio () const;
   bool is_tci () const;
+  bool is_k4 () const;          // direct Elecraft K4 Remote connection
   qint32 volume () const;
 
   QString my_callsign () const;
@@ -405,6 +406,11 @@ public:
   // TCI audio data transfer
   Q_SIGNAL void transceiver_TCIframesWritten (qint64) const;
   Q_SIGNAL void transceiver_TCImodActive (bool) const;
+  Q_SIGNAL void transceiver_rf_power_setting (double value, bool milliwatts) const;
+
+  // A protected K4 transmission was refused or stopped. Unlike a CAT
+  // failure the connection stays up.
+  Q_SIGNAL void remote_tx_error (QString const& reason) const;
 
   // signal announces audio devices are being enumerated
   //

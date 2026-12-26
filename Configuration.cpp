@@ -173,6 +173,13 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 
+#include <QCheckBox>
+#include <QGroupBox>
+#include <QLabel>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSpinBox>
+
 #include "pimpl_impl.hpp"
 #include "Logger.hpp"
 #include "qt_helpers.hpp"
@@ -187,6 +194,9 @@
 #include "item_delegates/MessageItemDelegate.hpp"
 #include "Transceiver/TransceiverFactory.hpp"
 #include "Transceiver/Transceiver.hpp"
+#include "Transceiver/TransceiverBase.hpp"
+#include "Transceiver/K4RemoteProtocol.hpp"
+#include "Transceiver/K4RemoteTxGuard.hpp"
 #include "models/Bands.hpp"
 #include "models/IARURegions.hpp"
 #include "models/Modes.hpp"
@@ -278,6 +288,37 @@ namespace
   constexpr quint32 qrg_magic {0xadbccbdb};
   constexpr quint32 qrg_version {101}; // M.mm
   constexpr quint32 qrg_version_100 {100};
+
+  QByteArray const k4_password_obfuscation_key {"K4RemoteObfuscation"};
+
+  QString obfuscate_k4_password (QString const& password)
+  {
+    if (password.isEmpty ()) return {};
+    auto bytes = password.toUtf8 ();
+    for (int i = 0; i != bytes.size (); ++i)
+      bytes[i] = bytes[i] ^ k4_password_obfuscation_key[i % k4_password_obfuscation_key.size ()];
+    return QStringLiteral ("obf:") + QString::fromLatin1 (bytes.toBase64 ());
+  }
+
+  QString deobfuscate_k4_password (QString const& stored)
+  {
+    if (!stored.startsWith (QStringLiteral ("obf:"))) return stored;
+    auto bytes = QByteArray::fromBase64 (stored.mid (4).toLatin1 ());
+    for (int i = 0; i != bytes.size (); ++i)
+      bytes[i] = bytes[i] ^ k4_password_obfuscation_key[i % k4_password_obfuscation_key.size ()];
+    return QString::fromUtf8 (bytes);
+  }
+
+  bool is_k4_rig (QString const& rig_name)
+  {
+    return rig_name == QLatin1String {"Elecraft K4 Remote"};
+  }
+
+  // rigs that stream audio through the transceiver, not a sound card
+  bool is_network_audio_rig (QString const& rig_name)
+  {
+    return rig_name.startsWith ("TCI Cli") || is_k4_rig (rig_name);
+  }
 }
 
 
@@ -527,6 +568,9 @@ private:
   void find_tab (QWidget *);
 
   void initialize_models ();
+  void initialize_k4_remote_ui ();
+  void update_k4_remote_ui (bool k4_selected);
+  void apply_k4_invariants ();
   bool split_mode () const
   {
     return
@@ -595,6 +639,12 @@ private:
   Q_SLOT void on_calibration_slope_ppm_spin_box_valueChanged (double);
   Q_SLOT void handle_transceiver_update (TransceiverState const&, unsigned sequence_number);
   Q_SLOT void handle_transceiver_failure (QString const& reason);
+  Q_SLOT void handle_k4_calibration_progress (QString const&, float);
+  Q_SLOT void handle_k4_calibration_finished (bool, QString const&, float, QString const&);
+  Q_SLOT void handle_k4_tx_error (QString const&);
+  Q_SLOT void handle_k4_rf_power_setting (double, bool);
+  Q_SIGNAL void calibrate_k4_remote_input ();
+  Q_SIGNAL void k4_test_ptt (bool);
   Q_SLOT void on_reset_highlighting_to_defaults_push_button_clicked (bool);
   Q_SLOT void on_rescan_log_push_button_clicked (bool);
   Q_SLOT void on_CTY_download_button_clicked (bool);
@@ -712,6 +762,15 @@ private:
 
   TransceiverFactory::ParameterPack rig_params_;
   TransceiverFactory::ParameterPack saved_rig_params_;
+  QGroupBox * k4_group_box_ {nullptr};
+  QSpinBox * k4_port_spin_ {nullptr};
+  QLineEdit * k4_password_edit_ {nullptr};
+  QCheckBox * k4_tls_check_ {nullptr};
+  QLineEdit * k4_identity_edit_ {nullptr};
+  QComboBox * k4_encoding_combo_ {nullptr};
+  QSpinBox * k4_latency_spin_ {nullptr};
+  QPushButton * k4_calibrate_button_ {nullptr};
+  QLabel * k4_calibration_status_ {nullptr};
   TransceiverFactory::Capabilities::PortType last_port_type_;
   bool rig_is_dummy_;
   bool rig_active_;
@@ -894,6 +953,7 @@ bool Configuration::restart_tci () const {return m_->restart_tci_device_;}
 bool Configuration::tci_audio () const {return m_->tci_audio_;}
 qint32 Configuration::volume () const {return m_->volume_;}
 bool Configuration::is_tci () const {return m_->is_tci_;}
+bool Configuration::is_k4 () const {return is_k4_rig (m_->rig_params_.rig_name);}
 auto Configuration::type_2_msg_gen () const -> Type2MsgGen {return m_->type_2_msg_gen_;}
 QString Configuration::my_callsign () const {return m_->my_callsign_;}
 QFont Configuration::text_font () const {return m_->font_;}
@@ -1435,6 +1495,7 @@ Configuration::impl::impl (Configuration * self, QNetworkAccessManager * network
   , dns_lookup_id_ {-1}
 {
   ui_->setupUi (this);
+  initialize_k4_remote_ui ();
 
   {
     // Make sure the default save directory exists
@@ -1702,9 +1763,102 @@ Configuration::impl::impl (Configuration * self, QNetworkAccessManager * network
 
 Configuration::impl::~impl ()
 {
+  // a K4 connection attempt runs an event loop: ask it to give up, and wait
+  // until it has, before the thread ends
+  transceiver_thread_->requestInterruption ();
+  std::lock_guard<std::recursive_mutex> startup_guard {TransceiverBase::startup_mutex ()};
   transceiver_thread_->quit ();
   transceiver_thread_->wait ();
   write_settings ();
+}
+
+void Configuration::impl::initialize_k4_remote_ui ()
+{
+  // shown only while "Elecraft K4 Remote" is the selected rig
+  k4_group_box_ = new QGroupBox {tr ("Elecraft K4 Remote"), ui_->CAT_control_group_box};
+  auto * form = new QFormLayout {k4_group_box_};
+
+  k4_port_spin_ = new QSpinBox {k4_group_box_};
+  k4_port_spin_->setRange (1, 65535);
+  k4_password_edit_ = new QLineEdit {k4_group_box_};
+  k4_password_edit_->setEchoMode (QLineEdit::Password);
+  k4_password_edit_->setPlaceholderText (tr ("K4 remote password"));
+  k4_tls_check_ = new QCheckBox {tr ("Encrypt (TLS, port 9204)"), k4_group_box_};
+  k4_tls_check_->setToolTip (tr ("Use TLS 1.2+ with the K4 password as a pre-shared key.\n"
+                                 "Without it, port 9205 is not encrypted: use it only on\n"
+                                 "your own network or over a VPN."));
+  k4_identity_edit_ = new QLineEdit {k4_group_box_};
+  k4_identity_edit_->setPlaceholderText (tr ("Optional, normally blank"));
+  k4_encoding_combo_ = new QComboBox {k4_group_box_};
+  k4_encoding_combo_->addItems ({tr ("EM0 - raw 32-bit"), tr ("EM1 - raw 16-bit"),
+                                  tr ("EM2 - Opus integer"), tr ("EM3 - Opus float")});
+  k4_encoding_combo_->setToolTip (tr ("EM2 and EM3 use less bandwidth but need the Opus library."));
+  k4_latency_spin_ = new QSpinBox {k4_group_box_};
+  k4_latency_spin_->setRange (0, 7);
+  k4_latency_spin_->setToolTip (tr ("K4 SL streaming latency tier (0-7)."));
+  k4_calibrate_button_ = new QPushButton {tr ("Calibrate Remote Input"), k4_group_box_};
+  k4_calibrate_button_->setToolTip (
+    tr ("Use a protected 1500 Hz tone in K4 TEST mode to set the transmit audio level."));
+  k4_calibration_status_ = new QLabel {k4_group_box_};
+  k4_calibration_status_->setWordWrap (true);
+
+  form->addRow (tr ("Port:"), k4_port_spin_);
+  form->addRow (tr ("Password:"), k4_password_edit_);
+  form->addRow (QString {}, k4_tls_check_);
+  form->addRow (tr ("TLS identity:"), k4_identity_edit_);
+  form->addRow (tr ("Audio encoding:"), k4_encoding_combo_);
+  form->addRow (tr ("Streaming latency:"), k4_latency_spin_);
+  form->addRow (k4_calibrate_button_);
+  form->addRow (k4_calibration_status_);
+  ui_->formLayout->addRow (k4_group_box_);
+  k4_group_box_->hide ();
+
+  connect (k4_tls_check_, &QCheckBox::toggled, this, [this] (bool enabled) {
+    k4_identity_edit_->setEnabled (enabled);
+    // follow the K4's default port unless the user has chosen another
+    auto const old_default = enabled ? int (K4RemoteProtocol::default_port)
+                                     : int (K4RemoteProtocol::tls_port);
+    if (k4_port_spin_->value () == old_default)
+      k4_port_spin_->setValue (enabled ? K4RemoteProtocol::tls_port
+                                       : K4RemoteProtocol::default_port);
+  });
+  connect (k4_calibrate_button_, &QPushButton::clicked, this, [this] {
+    if (!open_rig ()) return;
+    k4_calibrate_button_->setEnabled (false);
+    k4_calibration_status_->setText (tr ("Starting protected K4 TEST-mode calibration..."));
+    Q_EMIT calibrate_k4_remote_input ();
+  });
+}
+
+void Configuration::impl::update_k4_remote_ui (bool k4_selected)
+{
+  k4_group_box_->setVisible (k4_selected);
+  ui_->CAT_serial_port_parameters_group_box->setVisible (!k4_selected);
+  if (k4_selected)
+    {
+      // PTT, mode and split are fixed by the K4 Remote connection. The button
+      // signals are blocked as their slots lead back here.
+      QSignalBlocker b1 {ui_->PTT_CAT_radio_button};
+      QSignalBlocker b2 {ui_->mode_data_radio_button};
+      QSignalBlocker b3 {ui_->split_none_radio_button};
+      QSignalBlocker b4 {ui_->tci_audio_check_box};
+      ui_->PTT_CAT_radio_button->setChecked (true);
+      ui_->mode_data_radio_button->setChecked (true);
+      ui_->split_none_radio_button->setChecked (true);
+      ui_->tci_audio_check_box->setChecked (true);
+      tci_audio_ = true;
+    }
+}
+
+// settings that the K4 Remote connection needs, whatever was saved
+void Configuration::impl::apply_k4_invariants ()
+{
+  if (!is_k4_rig (rig_params_.rig_name)) return;
+  is_tci_ = true;               // shares the TCI network-audio path
+  tci_audio_ = true;
+  data_mode_ = data_mode_data;
+  rig_params_.ptt_type = TransceiverFactory::PTT_method_CAT;
+  rig_params_.split_mode = TransceiverFactory::split_mode_none;
 }
 
 void Configuration::impl::initialize_models ()
@@ -1778,6 +1932,18 @@ void Configuration::impl::initialize_models ()
   ui_->cbLargerTabWidget->setChecked(largerTabWidget_);
   ui_->TCI_spin_box->setValue (volume_);
   ui_->tci_audio_check_box->setChecked (tci_audio_);
+  k4_tls_check_->setChecked (rig_params_.k4_tls);
+  k4_port_spin_->setValue (rig_params_.k4_port); // after TLS, which can change it
+  k4_password_edit_->setText (rig_params_.k4_password);
+  k4_identity_edit_->setText (rig_params_.k4_tls_identity);
+  k4_identity_edit_->setEnabled (rig_params_.k4_tls);
+  k4_encoding_combo_->setCurrentIndex (rig_params_.k4_encode_mode);
+  k4_latency_spin_->setValue (rig_params_.k4_streaming_latency);
+  k4_calibrate_button_->setEnabled (true);
+  k4_calibration_status_->setText (
+    rig_params_.k4_has_calibration && !rig_params_.k4_calibration_radio_context.isEmpty ()
+      ? tr ("Saved remote input gain: %1 dB").arg (20. * std::log10 (rig_params_.k4_calibrated_gain), 0, 'f', 1)
+      : tr ("Not calibrated: transmit audio starts at a low level."));
   ui_->cbSuperFox->setChecked(bSuperFox_);
   ui_->cbContestName->setChecked(Individual_Contest_Name_);
   ui_->gbSpecialOpActivity->setChecked(bSpecialOp_);
@@ -1811,7 +1977,7 @@ void Configuration::impl::initialize_models ()
       ui_->force_RTS_combo_box->setCurrentIndex (0);
     }
   ui_->TX_audio_source_button_group->button (rig_params_.audio_source)->setChecked (true);
-  ui_->CAT_poll_interval_spin_box->setValue (rig_params_.poll_interval);
+  ui_->CAT_poll_interval_spin_box->setValue (rig_params_.poll_interval & 0x7fff);
   ui_->opCallEntry->setText (opCall_);
   ui_->udp_server_line_edit->setEnabled(false);
   ui_->udp_server_line_edit->setText (udp_server_name_);
@@ -2070,7 +2236,20 @@ void Configuration::impl::read_settings ()
   report_in_comments_ = settings_->value("dBtoComments", false).toBool ();
   rig_params_.rig_name = settings_->value ("Rig", TransceiverFactory::basic_transceiver_name_).toString ();
   rig_is_dummy_ = TransceiverFactory::basic_transceiver_name_ == rig_params_.rig_name;
-  is_tci_ = rig_params_.rig_name.startsWith("TCI Cli");
+  is_tci_ = is_network_audio_rig (rig_params_.rig_name);
+  rig_params_.k4_tls = settings_->value ("K4Remote/TLS", false).toBool ();
+  rig_params_.k4_host = settings_->value ("K4Remote/Host").toString ();
+  rig_params_.k4_port = static_cast<quint16> (settings_->value (
+    "K4Remote/Port", rig_params_.k4_tls ? K4RemoteProtocol::tls_port
+                                        : K4RemoteProtocol::default_port).toUInt ());
+  rig_params_.k4_password = deobfuscate_k4_password (settings_->value ("K4Remote/Password").toString ());
+  rig_params_.k4_tls_identity = settings_->value ("K4Remote/TLSIdentity").toString ();
+  rig_params_.k4_encode_mode = qBound (0, settings_->value ("K4Remote/EncodeMode", 1).toInt (), 3);
+  rig_params_.k4_streaming_latency = qBound (0, settings_->value ("K4Remote/StreamingLatency", 3).toInt (), 7);
+  rig_params_.k4_calibrated_gain = settings_->value (
+    "K4Remote/CalibratedGain", K4RemoteTxGuard::calibration_start_gain).toFloat ();
+  rig_params_.k4_has_calibration = settings_->value ("K4Remote/HasCalibration", false).toBool ();
+  rig_params_.k4_calibration_radio_context = settings_->value ("K4Remote/CalibrationRadioContext").toString ();
   rig_params_.tci_port = settings_->value ("CATTCIPort","").toString ();
   rig_params_.network_port = settings_->value ("CATNetworkPort").toString ();
   rig_params_.usb_port = settings_->value ("CATUSBPort").toString ();
@@ -2134,10 +2313,11 @@ void Configuration::impl::read_settings ()
   highlight_DXcall_ = settings_->value("highlight_DXcall",false).toBool ();
   highlight_DXgrid_ = settings_->value("highlight_DXgrid",false).toBool ();
   // Reset Rig to None if TCI was selected but no IP address was specified
-  if (is_tci_ && settings_->value("CATTCIPort")=="") {
+  if (is_tci_ && !is_k4_rig (rig_params_.rig_name) && settings_->value("CATTCIPort")=="") {
     rig_params_.rig_name = "None";
     if (rig_params_.ptt_type == TransceiverFactory::PTT_method_CAT) rig_params_.ptt_type = TransceiverFactory::PTT_method_VOX;
   }
+  apply_k4_invariants ();
 #ifdef WIN32
   QTimer::singleShot (2500, [=] {display_file_information ();});
 #else
@@ -2239,6 +2419,16 @@ void Configuration::impl::write_settings ()
   settings_->setValue ("TCIAudio", tci_audio_);
   settings_->setValue ("TCIVolume", volume_);
   settings_->setValue ("CATTCIPort", rig_params_.tci_port);
+  settings_->setValue ("K4Remote/Host", rig_params_.k4_host);
+  settings_->setValue ("K4Remote/Port", rig_params_.k4_port);
+  settings_->setValue ("K4Remote/Password", obfuscate_k4_password (rig_params_.k4_password));
+  settings_->setValue ("K4Remote/TLS", rig_params_.k4_tls);
+  settings_->setValue ("K4Remote/TLSIdentity", rig_params_.k4_tls_identity);
+  settings_->setValue ("K4Remote/EncodeMode", rig_params_.k4_encode_mode);
+  settings_->setValue ("K4Remote/StreamingLatency", rig_params_.k4_streaming_latency);
+  settings_->setValue ("K4Remote/CalibratedGain", rig_params_.k4_calibrated_gain);
+  settings_->setValue ("K4Remote/HasCalibration", rig_params_.k4_has_calibration);
+  settings_->setValue ("K4Remote/CalibrationRadioContext", rig_params_.k4_calibration_radio_context);
   settings_->setValue ("PTTMethod", QVariant::fromValue (rig_params_.ptt_type));
   settings_->setValue ("PTTport", rig_params_.ptt_port);
   settings_->setValue ("SaveDir", save_directory_.absolutePath ());
@@ -2395,16 +2585,18 @@ void Configuration::impl::set_rig_invariants ()
 {
   auto const& rig = ui_->rig_combo_box->currentText ();
   auto const& ptt_port = ui_->PTT_port_combo_box->currentText ();
-  auto ptt_method = static_cast<TransceiverFactory::PTTMethod> (ui_->PTT_method_button_group->checkedId ());
 
   auto CAT_PTT_enabled = transceiver_factory_.has_CAT_PTT (rig);
   auto CAT_indirect_serial_PTT = transceiver_factory_.has_CAT_indirect_serial_PTT (rig);
   auto asynchronous_CAT = transceiver_factory_.has_asynchronous_CAT (rig);
   auto is_hw_handshake = ui_->CAT_handshake_group_box->isEnabled ()
     && TransceiverFactory::handshake_hardware == static_cast<TransceiverFactory::Handshake> (ui_->CAT_handshake_button_group->checkedId ());
-  is_tci_ = ui_->rig_combo_box->currentText().startsWith("TCI Cli");
-  ui_->tci_audio_check_box->setVisible(is_tci_);
-  ui_->TCI_spin_box->setVisible(is_tci_);
+  auto const k4_selected = is_k4_rig (rig);
+  is_tci_ = is_network_audio_rig (rig);
+  update_k4_remote_ui (k4_selected);
+  auto ptt_method = static_cast<TransceiverFactory::PTTMethod> (ui_->PTT_method_button_group->checkedId ());
+  ui_->tci_audio_check_box->setVisible(is_tci_ && !k4_selected);
+  ui_->TCI_spin_box->setVisible(is_tci_ && !k4_selected);
   if (is_tci_ && tci_audio_) {
     find_audio_devices ();
     ui_->sound_input_channel_combo_box->setCurrentIndex (0);
@@ -2494,6 +2686,15 @@ void Configuration::impl::set_rig_invariants ()
               ui_->CAT_port_combo_box->setEnabled (true);
               break;
 
+            case TransceiverFactory::Capabilities::k4_remote:
+              ui_->CAT_port_combo_box->clear ();
+              ui_->CAT_port_combo_box->setCurrentText (rig_params_.k4_host);
+              ui_->CAT_port_label->setText (tr ("K4 Host:"));
+              ui_->CAT_port_combo_box->setToolTip (
+                tr ("K4 remote host name, IPv4 address, or .local name."));
+              ui_->CAT_port_combo_box->setEnabled (true);
+              break;
+
             case TransceiverFactory::Capabilities::network:
               ui_->CAT_port_combo_box->clear ();
               ui_->CAT_port_combo_box->setCurrentText (rig_params_.network_port);
@@ -2535,14 +2736,32 @@ void Configuration::impl::set_rig_invariants ()
                                                 || !ui_->PTT_RTS_radio_button->isEnabled ()
                                                 || !ui_->PTT_RTS_radio_button->isChecked ()));
     }
-  ui_->mode_group_box->setEnabled (WSJT_RIG_NONE_CAN_SPLIT
-                                   || TransceiverFactory::basic_transceiver_name_ != rig);
-  ui_->split_operation_group_box->setEnabled (WSJT_RIG_NONE_CAN_SPLIT
-                                              || TransceiverFactory::basic_transceiver_name_ != rig);
+  ui_->mode_group_box->setEnabled (!k4_selected
+                                   && (WSJT_RIG_NONE_CAN_SPLIT
+                                       || TransceiverFactory::basic_transceiver_name_ != rig));
+  ui_->split_operation_group_box->setEnabled (!k4_selected
+                                              && (WSJT_RIG_NONE_CAN_SPLIT
+                                                  || TransceiverFactory::basic_transceiver_name_ != rig));
 }
 
 bool Configuration::impl::validate ()
 {
+  if (is_k4_rig (ui_->rig_combo_box->currentText ()))
+    {
+      if (ui_->CAT_port_combo_box->currentText ().trimmed ().isEmpty ())
+        {
+          find_tab (ui_->CAT_port_combo_box);
+          MessageBox::critical_message (this, tr ("Enter the K4 remote host name or IP address."));
+          return false;
+        }
+      if (k4_password_edit_->text ().isEmpty ())
+        {
+          find_tab (k4_password_edit_);
+          MessageBox::critical_message (this, tr ("Enter the K4 remote password."));
+          return false;
+        }
+    }
+
   if (ui_->sound_input_combo_box->currentIndex () < 0
       && next_audio_input_device_.isNull ())
     {
@@ -2631,10 +2850,43 @@ TransceiverFactory::ParameterPack Configuration::impl::gather_rig_data ()
   TransceiverFactory::ParameterPack result;
   result.rig_name = ui_->rig_combo_box->currentText ();
 
+  // carry the K4 settings over while another rig is selected
+  result.k4_host = rig_params_.k4_host;
+  result.k4_port = rig_params_.k4_port;
+  result.k4_password = rig_params_.k4_password;
+  result.k4_tls = rig_params_.k4_tls;
+  result.k4_tls_identity = rig_params_.k4_tls_identity;
+  result.k4_encode_mode = rig_params_.k4_encode_mode;
+  result.k4_streaming_latency = rig_params_.k4_streaming_latency;
+  result.k4_calibrated_gain = rig_params_.k4_calibrated_gain;
+  result.k4_has_calibration = rig_params_.k4_has_calibration;
+  result.k4_calibration_radio_context = rig_params_.k4_calibration_radio_context;
+
   switch (transceiver_factory_.CAT_port_type (result.rig_name))
     {
     case TransceiverFactory::Capabilities::tci:
       result.tci_port = ui_->CAT_port_combo_box->currentText ();
+      result.network_port = rig_params_.network_port;
+      result.usb_port = rig_params_.usb_port;
+      result.serial_port = rig_params_.serial_port;
+      break;
+
+    case TransceiverFactory::Capabilities::k4_remote:
+      result.k4_host = ui_->CAT_port_combo_box->currentText ().trimmed ();
+      result.k4_port = static_cast<quint16> (k4_port_spin_->value ());
+      result.k4_password = k4_password_edit_->text ();
+      result.k4_tls = k4_tls_check_->isChecked ();
+      result.k4_tls_identity = k4_identity_edit_->text ();
+      result.k4_encode_mode = k4_encoding_combo_->currentIndex ();
+      result.k4_streaming_latency = k4_latency_spin_->value ();
+      result.k4_calibrated_gain = rig_params_.k4_calibrated_gain;
+      result.k4_has_calibration = rig_params_.k4_has_calibration;
+      result.k4_calibration_radio_context = rig_params_.k4_calibration_radio_context;
+      if (result.k4_host.compare (rig_params_.k4_host, Qt::CaseInsensitive)
+          || result.k4_port != rig_params_.k4_port
+          || result.k4_encode_mode != rig_params_.k4_encode_mode)
+        result.k4_has_calibration = false;
+      result.tci_port = rig_params_.tci_port;
       result.network_port = rig_params_.network_port;
       result.usb_port = rig_params_.usb_port;
       result.serial_port = rig_params_.serial_port;
@@ -2676,6 +2928,12 @@ TransceiverFactory::ParameterPack Configuration::impl::gather_rig_data ()
   result.ptt_port = ui_->PTT_port_combo_box->currentText ();
   result.audio_source = static_cast<TransceiverFactory::TXAudioSource> (ui_->TX_audio_source_button_group->checkedId ());
   result.split_mode = static_cast<TransceiverFactory::SplitMode> (ui_->split_mode_button_group->checkedId ());
+  if (is_k4_rig (result.rig_name))
+    {
+      result.poll_interval = 1 | tci__audio;
+      result.ptt_type = TransceiverFactory::PTT_method_CAT;
+      result.split_mode = TransceiverFactory::split_mode_none;
+    }
   return result;
 }
 
@@ -2729,7 +2987,7 @@ void Configuration::impl::accept ()
   rig_params_ = temp_rig_params; // now we can go live with the rig
                                  // related configuration parameters
   rig_is_dummy_ = TransceiverFactory::basic_transceiver_name_ == rig_params_.rig_name;
-  is_tci_ = rig_params_.rig_name.startsWith("TCI Cli");
+  is_tci_ = is_network_audio_rig (rig_params_.rig_name);
 
   {
     auto const& selected_device = ui_->sound_input_combo_box->currentData ().value<audio_info_type> ().first;
@@ -2833,6 +3091,7 @@ void Configuration::impl::accept ()
   largerTabWidget_ = ui_->cbLargerTabWidget->isChecked ();
   volume_ = ui_->TCI_spin_box->value ();
   tci_audio_ = ui_->tci_audio_check_box->isChecked ();
+  apply_k4_invariants ();
   bSuperFox_ = ui_->cbSuperFox->isChecked ();
   Individual_Contest_Name_ = ui_->cbContestName->isChecked ();
   bSpecialOp_ = ui_->gbSpecialOpActivity->isChecked ();
@@ -3255,7 +3514,8 @@ void Configuration::impl::on_test_PTT_push_button_clicked (bool checked)
 
   if (open_rig ())
     {
-      Q_EMIT self_->transceiver_ptt (checked);
+      if (is_k4_rig (ui_->rig_combo_box->currentText ())) Q_EMIT k4_test_ptt (checked);
+      else Q_EMIT self_->transceiver_ptt (checked);
     }
 }
 
@@ -3939,12 +4199,24 @@ bool Configuration::impl::open_rig (bool force)
             });
           rig_connections_ << connect (rig.get (), &Transceiver::tciframeswritten, this, &Configuration::impl::handle_transceiver_tciframeswritten);
           rig_connections_ << connect (rig.get (), &Transceiver::tci_mod_active, this, &Configuration::impl::handle_transceiver_tci_mod_active);
+          rig_connections_ << connect (rig.get (), &Transceiver::remote_input_calibration_progress,
+                                       this, &Configuration::impl::handle_k4_calibration_progress);
+          rig_connections_ << connect (rig.get (), &Transceiver::remote_input_calibration_finished,
+                                       this, &Configuration::impl::handle_k4_calibration_finished);
+          rig_connections_ << connect (rig.get (), &Transceiver::remote_tx_error,
+                                       this, &Configuration::impl::handle_k4_tx_error);
+          rig_connections_ << connect (rig.get (), &Transceiver::rf_power_setting,
+                                       this, &Configuration::impl::handle_k4_rf_power_setting);
           rig_connections_ << connect (rig.get (), &Transceiver::update, this, &Configuration::impl::handle_transceiver_update);
           rig_connections_ << connect (rig.get (), &Transceiver::failure, this, &Configuration::impl::handle_transceiver_failure);
 
           // setup thread safe startup and close down semantics
           rig_connections_ << connect (this, &Configuration::impl::start_transceiver, rig.get (), &Transceiver::start);
           rig_connections_ << connect (this, &Configuration::impl::stop_transceiver, rig.get (), &Transceiver::stop);
+          rig_connections_ << connect (this, &Configuration::impl::calibrate_k4_remote_input,
+                                       rig.get (), &Transceiver::calibrate_remote_input);
+          rig_connections_ << connect (this, &Configuration::impl::k4_test_ptt,
+                                       rig.get (), &Transceiver::test_ptt);
 
           auto p = rig.release ();	// take ownership
 
@@ -4205,7 +4477,7 @@ void Configuration::impl::handle_transceiver_update (TransceiverState const& sta
   // only follow rig on some information, ignore other stuff
   cached_rig_state_.online (state.online ());
   cached_rig_state_.frequency (state.frequency ());
-  if(!is_tci_) cached_rig_state_.mode (state.mode ());
+  if(!is_tci_ || is_k4_rig (rig_params_.rig_name)) cached_rig_state_.mode (state.mode ());
   cached_rig_state_.split (state.split ());
 
   if (state.online ())
@@ -4254,6 +4526,11 @@ void Configuration::impl::handle_transceiver_failure (QString const& reason)
   LOG_ERROR ("handle_transceiver_failure: reason: " << reason);
   close_rig ();
   ui_->test_PTT_push_button->setChecked (false);
+  if (!k4_calibrate_button_->isEnabled ())
+    {
+      k4_calibrate_button_->setEnabled (true);
+      k4_calibration_status_->setText (tr ("K4 connection stopped: %1").arg (reason));
+    }
 
   if (isVisible ())
     {
@@ -4264,6 +4541,68 @@ void Configuration::impl::handle_transceiver_failure (QString const& reason)
       // pass on if our dialog isn't active
       Q_EMIT self_->transceiver_failure (reason);
     }
+}
+
+void Configuration::impl::handle_k4_calibration_progress (QString const& message, float gain)
+{
+  k4_calibration_status_->setText (
+    tr ("%1 Current drive: %2 dB").arg (message).arg (20. * std::log10 (gain), 0, 'f', 1));
+}
+
+void Configuration::impl::handle_k4_calibration_finished (bool success,
+                                                           QString const& message,
+                                                           float gain,
+                                                           QString const& radio_context)
+{
+  k4_calibrate_button_->setEnabled (true);
+  if (success)
+    {
+      rig_params_.k4_host = ui_->CAT_port_combo_box->currentText ().trimmed ();
+      rig_params_.k4_port = static_cast<quint16> (k4_port_spin_->value ());
+      rig_params_.k4_password = k4_password_edit_->text ();
+      rig_params_.k4_tls = k4_tls_check_->isChecked ();
+      rig_params_.k4_tls_identity = k4_identity_edit_->text ();
+      rig_params_.k4_encode_mode = k4_encoding_combo_->currentIndex ();
+      rig_params_.k4_streaming_latency = k4_latency_spin_->value ();
+      rig_params_.k4_calibrated_gain = gain;
+      rig_params_.k4_has_calibration = true;
+      rig_params_.k4_calibration_radio_context = radio_context;
+      saved_rig_params_ = rig_params_;
+      settings_->setValue ("K4Remote/CalibratedGain", gain);
+      settings_->setValue ("K4Remote/HasCalibration", true);
+      settings_->setValue ("K4Remote/CalibrationRadioContext", radio_context);
+      settings_->setValue ("K4Remote/Host", rig_params_.k4_host);
+      settings_->setValue ("K4Remote/Port", rig_params_.k4_port);
+      settings_->setValue ("K4Remote/Password", obfuscate_k4_password (rig_params_.k4_password));
+      settings_->setValue ("K4Remote/TLS", rig_params_.k4_tls);
+      settings_->setValue ("K4Remote/TLSIdentity", rig_params_.k4_tls_identity);
+      settings_->setValue ("K4Remote/EncodeMode", rig_params_.k4_encode_mode);
+      settings_->setValue ("K4Remote/StreamingLatency", rig_params_.k4_streaming_latency);
+      settings_->sync ();
+      k4_calibration_status_->setText (
+        tr ("%1 Saved drive: %2 dB").arg (message).arg (20. * std::log10 (gain), 0, 'f', 1));
+    }
+  else
+    {
+      k4_calibration_status_->setText (message);
+      MessageBox::warning_message (this, tr ("K4 remote input calibration"), message);
+    }
+}
+
+void Configuration::impl::handle_k4_tx_error (QString const& reason)
+{
+  LOG_ERROR ("K4 digital TX protection: " << reason);
+  if (isVisible ()) MessageBox::critical_message (this, tr ("K4 TX stopped"), reason);
+  else Q_EMIT self_->remote_tx_error (reason);
+}
+
+void Configuration::impl::handle_k4_rf_power_setting (double value, bool milliwatts)
+{
+  // Later state requests must carry the radio's confirmed watts value, but an
+  // X-range response is expressed in milliwatts and must never be resent as L/H.
+  if (!milliwatts)
+    cached_rig_state_.txvolume (value);
+  Q_EMIT self_->transceiver_rf_power_setting (value, milliwatts);
 }
 
 void Configuration::impl::close_rig ()

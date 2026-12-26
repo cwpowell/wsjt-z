@@ -15,7 +15,7 @@ namespace
 
 PollingTransceiver::PollingTransceiver (logger_type * logger, int poll_interval, QObject * parent)
   : TransceiverBase {logger, parent}
-  , interval_ {poll_interval * 1000}
+  , interval_ {(poll_interval & 0x7fff) * 1000} // the rest are option flags, tci__audio etc.
   , poll_timer_ {nullptr}
   , retries_ {0}
 {

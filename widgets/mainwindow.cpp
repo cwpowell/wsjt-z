@@ -35,6 +35,7 @@
 #include <QVector>
 #include <QCursor>
 #include <QToolTip>
+#include <QSignalBlocker>
 #include <QAction>
 #include <QButtonGroup>
 #include <QActionGroup>
@@ -278,6 +279,25 @@ namespace
   constexpr int N_WIDGETS {38};
   constexpr int default_rx_audio_buffer_frames {-1}; // lets Qt decide
   constexpr int default_tx_audio_buffer_frames {-1}; // lets Qt decide
+
+  double k4_power_from_slider (int position)
+  {
+    return position <= 99 ? (position + 1) / 10. : position - 89.;
+  }
+
+  int slider_from_k4_power (double watts)
+  {
+    return watts <= 10. ? qBound (0, qRound (watts * 10.) - 1, 99)
+                        : qBound (100, qRound (watts) + 89, 199);
+  }
+
+  QString format_k4_power (double value, bool milliwatts)
+  {
+    auto const decimals = value <= 10. ? 1 : 0;
+    return QStringLiteral ("%1 %2")
+      .arg (value, 0, 'f', decimals)
+      .arg (milliwatts ? QStringLiteral ("mW") : QStringLiteral ("W"));
+  }
 
   bool message_is_73 (int type, QStringList const& msg_parts)
   {
@@ -1038,6 +1058,15 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
   connect (&m_config, &Configuration::transceiver_failure, this, &MainWindow::handle_transceiver_failure);
   connect (&m_config, &Configuration::transceiver_TCIframesWritten, this, &MainWindow::dataSink);
   connect (&m_config, &Configuration::transceiver_TCImodActive, this, &MainWindow::tci_mod_active);
+  connect (&m_config, &Configuration::transceiver_rf_power_setting, this, &MainWindow::handle_k4_rf_power_setting);
+  connect (&m_config, &Configuration::remote_tx_error, this, [this] (QString const& reason) {
+      // a protection trip must also end Auto CQ and Auto Call, which would
+      // otherwise key the K4 again on the next period
+      ui->cbAutoCQ->setChecked (false);
+      ui->cbAutoCall->setChecked (false);
+      on_stopTxButton_clicked ();
+      MessageBox::critical_message (this, tr ("K4 TX stopped"), reason);
+    });
   connect (&m_config, &Configuration::udp_server_changed, m_messageClient, &MessageClient::set_server);
   connect (&m_config, &Configuration::udp_server_port_changed, m_messageClient, &MessageClient::set_server_port);
   connect (&m_config, &Configuration::udp_TTL_changed, m_messageClient, &MessageClient::set_TTL);
@@ -1226,6 +1255,7 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
 
   m_tci = m_config.is_tci();
   m_tci_audio = (m_config.tci_audio() && m_config.is_tci());
+  configure_power_slider ();
 
   if (!m_tci_audio) {
     if (!m_config.audio_input_device ().isNull ())
@@ -1265,7 +1295,7 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
   if(m_mode=="MSK144") {
     if (m_tci_audio) {
       QTimer::singleShot (5000, [=] {
-        if (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0) {
+        if (m_k4 || (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0)) {
           Q_EMIT m_config.transceiver_trfrequency(1000.0);
         } else {
           rigFailure("TCI audio cannot be started as frequency is OOB");
@@ -1277,7 +1307,7 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
   } else {
     if (m_tci_audio) {
       QTimer::singleShot (5000, [=] {
-        if (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0) {
+        if (m_k4 || (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0)) {
           Q_EMIT m_config.transceiver_trfrequency(ui->TxFreqSpinBox->value () - m_XIT);
         } else {
           rigFailure("TCI audio cannot be started as frequency is OOB");
@@ -1291,9 +1321,11 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
   if(m_tci_audio)
   {
     QTimer::singleShot (5000, [=] {
-      int attVal = ui->outAttenuation->value();
-      ui->outAttenuation->setValue(0);
-      ui->outAttenuation->setValue(attVal);
+      if (!m_k4) {
+        int attVal = ui->outAttenuation->value();
+        ui->outAttenuation->setValue(0);
+        ui->outAttenuation->setValue(attVal);
+      }
       Q_EMIT m_config.transceiver_volume(m_config.volume());
     });
   }
@@ -1643,7 +1675,7 @@ void MainWindow::writeSettings()
 // m_settings->setValue("ShMsgs",m_bShMsgs);
   m_settings->setValue("SWL",ui->cbSWL->isChecked());
   m_settings->setValue ("DialFreq", QVariant::fromValue(m_lastMonitoredFrequency));
-  m_settings->setValue("OutAttenuation", ui->outAttenuation->value ());
+  m_settings->setValue("OutAttenuation", m_k4 ? m_audio_attenuation : ui->outAttenuation->value ());
   m_settings->setValue("NoSuffix",m_noSuffix);
   m_settings->setValue("GUItab",ui->tabWidget->currentIndex());
   m_settings->setValue("OutBufSize",outBufSize);
@@ -2761,6 +2793,7 @@ void MainWindow::on_actionSettings_triggered()               //Setup Dialog
       }
 
     m_tci_audio = (m_config.tci_audio() && m_config.is_tci());
+    configure_power_slider ();
     bool was_monitoring = m_monitoring;
     if (m_monitoring && (m_config.restart_tci () or !m_tci_audio)) on_monitorButton_clicked (false);
     if (!m_tci_audio) {
@@ -2780,7 +2813,7 @@ void MainWindow::on_actionSettings_triggered()               //Setup Dialog
     if (was_monitoring && (m_config.restart_tci () or !m_tci_audio) && !m_monitoring && !m_transmitting && g_iptt!=1) {
       if(m_mode=="MSK144") {
         if (m_tci_audio) {
-          if (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0) {
+          if (m_k4 || (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0)) {
             Q_EMIT m_config.transceiver_trfrequency(1000.0);
           } else {
             rigFailure("TCI audio cannot be started as frequency is OOB");
@@ -2790,7 +2823,7 @@ void MainWindow::on_actionSettings_triggered()               //Setup Dialog
         }
       } else {
         if (m_tci_audio) {
-          if (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0) {
+          if (m_k4 || (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0)) {
             Q_EMIT m_config.transceiver_trfrequency(ui->TxFreqSpinBox->value () - m_XIT);
           } else {
             rigFailure("TCI audio cannot be started as frequency is OOB");
@@ -2893,7 +2926,7 @@ void MainWindow::monitor (bool state)
     m_diskData = false; // no longer reading WAV files
     if (!m_monitoring) {
       if (m_tci_audio) {
-        if (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0) {
+        if (m_k4 || (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0)) {
           Q_EMIT m_config.transceiver_audio(true);
         } else {
           rigFailure("TCI audio cannot be started as frequency is OOB");
@@ -2904,7 +2937,7 @@ void MainWindow::monitor (bool state)
     }
   } else {
     if (m_tci_audio) {
-      if (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0) {
+      if (m_k4 || (m_rigState.frequency() != 0 && ui->bandComboBox->currentText().compare("OOB", Qt::CaseInsensitive) != 0)) {
         Q_EMIT m_config.transceiver_audio(false);
       } else {
         rigFailure("TCI audio cannot be stopped as frequency is OOB");
@@ -9635,7 +9668,7 @@ void MainWindow::on_actionFT2_triggered()
   m_wideGraph->show();
   ui->rh_decodes_headings_label->setText("  UTC   dB   DT Freq    " + tr ("Message"));
   m_wideGraph->setPeriod(m_TRperiod,m_nsps);
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod);
@@ -9692,7 +9725,7 @@ void MainWindow::on_actionFT4_triggered()
   m_wideGraph->show();
   ui->rh_decodes_headings_label->setText("  UTC   dB   DT Freq    " + tr ("Message"));
   m_wideGraph->setPeriod(m_TRperiod,m_nsps);
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -9745,7 +9778,7 @@ void MainWindow::on_actionFT8_triggered()
   m_wideGraph->show();
   ui->rh_decodes_headings_label->setText("  UTC   dB   DT Freq    " + tr ("Message"));
   m_wideGraph->setPeriod(m_TRperiod,m_nsps);
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -9887,7 +9920,7 @@ void MainWindow::on_actionJT4_triggered()
   WSPR_config(false);
   switch_mode (Modes::JT4);
   m_TRperiod=60.0;
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -9994,7 +10027,7 @@ void MainWindow::on_actionJT9_triggered()
       }
   }
   m_wideGraph->setPeriod(m_TRperiod,m_nsps);
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -10029,7 +10062,7 @@ void MainWindow::on_actionJT65_triggered()
   WSPR_config(false);
   switch_mode (Modes::JT65);
   m_TRperiod=60.0;
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -10216,7 +10249,7 @@ void MainWindow::on_actionMSK144_triggered()
   ui->RxFreqSpinBox->setSingleStep(10);
   ui->lh_decodes_headings_label->setText("  UTC   dB    T Freq    " + tr ("Message"));
   ui->rh_decodes_headings_label->setText("  UTC   dB    T Freq    " + tr ("Message"));
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -10258,7 +10291,7 @@ void MainWindow::on_actionWSPR_triggered()
   WSPR_config(true);
   switch_mode (Modes::WSPR);
   m_TRperiod=120.0;
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -10302,7 +10335,7 @@ void MainWindow::on_actionEcho_triggered()
   }
   ui->actionEcho->setChecked(true);
   m_TRperiod=3.0;
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -10348,7 +10381,7 @@ void MainWindow::on_actionFreqCal_triggered()
   m_wideGraph->setMode(m_mode);
   ui->sbTR->values ({5, 10, 15, 30});
   on_sbTR_valueChanged (ui->sbTR->value());
-  if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+  if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
     Q_EMIT m_config.transceiver_period(m_TRperiod);
   if (!m_tci_audio) {
     m_modulator->setTRPeriod(m_TRperiod); // TODO - not thread safe
@@ -10809,7 +10842,7 @@ void MainWindow::band_changed (Frequency f)
   auto const&curBand = ui->bandComboBox->currentText();
   
   // Set the attenuation value if options are checked
-  if (m_config.pwrBandTxMemory() && !m_tune) {
+  if (!m_k4 && m_config.pwrBandTxMemory() && !m_tune) {
     if (m_pwrBandTxMemory.contains(curBand)) {
       ui->outAttenuation->setValue(m_pwrBandTxMemory[curBand].toInt());
     }
@@ -10915,7 +10948,7 @@ void MainWindow::on_tuneButton_clicked (bool checked)
   if (lastChecked == checked) return;
   lastChecked = checked;
   if (checked && m_tune==false) { // we're starting tuning so remember Tx and change pwr to Tune value
-    if (m_config.pwrBandTuneMemory ()) {
+    if (!m_k4 && m_config.pwrBandTuneMemory ()) {
       auto const& curBand = ui->bandComboBox->currentText();
       m_pwrBandTxMemory[curBand] = ui->outAttenuation->value(); // remember our Tx pwr
       m_PwrBandSetOK = false;
@@ -10945,7 +10978,7 @@ void MainWindow::end_tuning ()
     else
         on_stopTxButton_clicked ();
   // we're turning off so remember our Tune pwr setting and reset to Tx pwr
-  if (m_config.pwrBandTuneMemory() || m_config.pwrBandTxMemory()) {
+  if (!m_k4 && (m_config.pwrBandTuneMemory() || m_config.pwrBandTxMemory())) {
     auto const& curBand = ui->bandComboBox->currentText();
     m_pwrBandTuneMemory[curBand] = ui->outAttenuation->value(); // remember our Tune pwr
     m_PwrBandSetOK = false;
@@ -11125,6 +11158,13 @@ void MainWindow::handle_transceiver_update (Transceiver::TransceiverState const&
     {
       // initializing
       on_monitorButton_clicked (!(m_config.monitor_off_at_startup() or m_mode=="Echo"));
+      if (m_k4 && m_tci_audio)
+        {
+          // a new connection starts with default timing
+          Q_EMIT m_config.transceiver_period (m_TRperiod);
+          Q_EMIT m_config.transceiver_blocksize (m_FFTSize);
+          Q_EMIT m_config.transceiver_trfrequency (ui->TxFreqSpinBox->value () - m_XIT);
+        }
     }
   if (s.frequency () != old_state.frequency () || s.split () != m_splitMode)
     {
@@ -11169,6 +11209,53 @@ void MainWindow::handle_transceiver_update (Transceiver::TransceiverState const&
   update_dynamic_property (ui->readFreq, "state", "ok");
   ui->readFreq->setEnabled (false);
   ui->readFreq->setText (s.split () ? "S" : "");
+}
+
+// The Pwr slider is an audio attenuator for every rig but the direct K4
+// connection, where it is the K4's own RF power setting. The two scales never
+// mix: the audio value is put aside while the K4 is in use.
+void MainWindow::configure_power_slider ()
+{
+  bool const k4 = m_config.is_k4 ();
+  if (k4 == m_k4) return;
+  if (k4) m_audio_attenuation = ui->outAttenuation->value ();
+  m_k4 = k4;
+  {
+    QSignalBlocker blocker {ui->outAttenuation};
+    ui->outAttenuation->setMaximum (k4 ? 199 : 450);
+    ui->outAttenuation->setInvertedAppearance (!k4);
+    ui->outAttenuation->setInvertedControls (!k4);
+    ui->outAttenuation->setValue (k4 ? 0 : m_audio_attenuation);
+  }
+  // for the K4, enabled when it reports its power setting
+  ui->outAttenuation->setEnabled (!k4);
+  ui->outAttenuation->setToolTip (k4 ? tr ("Waiting for the K4 RF power setting")
+                                     : tr ("Adjust Tx audio level"));
+  ui->label_16->setText (tr ("Pwr"));
+  ui->label_16->setToolTip (QString {});
+  if (!k4) on_outAttenuation_valueChanged (m_audio_attenuation);
+}
+
+void MainWindow::handle_k4_rf_power_setting (double value, bool milliwatts)
+{
+  if (!m_k4) return;
+  auto const display = format_k4_power (value, milliwatts);
+  ui->label_16->setText (display);
+  ui->label_16->setToolTip (tr ("K4 RF power setting confirmed by radio: %1").arg (display));
+  if (milliwatts)
+    {
+      ui->outAttenuation->setEnabled (false);
+      ui->outAttenuation->setToolTip (
+        tr ("K4 transverter power is %1. Change transverter power at the radio.").arg (display));
+      return;
+    }
+  if (!ui->outAttenuation->isSliderDown ()) // don't fight a drag
+    {
+      QSignalBlocker blocker {ui->outAttenuation};
+      ui->outAttenuation->setValue (slider_from_k4_power (value));
+    }
+  ui->outAttenuation->setEnabled (true);
+  ui->outAttenuation->setToolTip (tr ("Set K4 RF output power. Radio readback: %1").arg (display));
 }
 
 void MainWindow::handle_transceiver_failure (QString const& reason)
@@ -11481,6 +11568,16 @@ void MainWindow::transmit (double snr)
 
 void MainWindow::on_outAttenuation_valueChanged (int a)
 {
+  if (m_k4) {
+    auto const watts = k4_power_from_slider (a);
+    auto const display = format_k4_power (watts, false);
+    ui->label_16->setText (display);
+    if (ui->outAttenuation->hasFocus () && !m_block_pwr_tooltip) {
+      QToolTip::showText (QCursor::pos (), tr ("Set K4 RF output power to %1").arg (display), ui->outAttenuation);
+    }
+    Q_EMIT m_config.transceiver_txvolume (watts);
+    return;
+  }
   QString tt_str;
   qreal dBAttn {a / 10.};       // slider interpreted as dB / 100
   if (m_tune && m_config.pwrBandTuneMemory()) {
@@ -11674,7 +11771,7 @@ void MainWindow::on_sbTR_valueChanged(int value)
           }
        }
     m_fastGraph->setTRPeriod (value);
-    if (m_tci_audio && ui->bandComboBox->currentText()!="OOB")
+    if (m_tci_audio && (m_k4 || ui->bandComboBox->currentText()!="OOB"))
       Q_EMIT m_config.transceiver_period(m_TRperiod);
     if (!m_tci_audio) {
       m_modulator->setTRPeriod (value); // TODO - not thread safe

@@ -14,8 +14,39 @@ namespace
   auto const unexpected = TransceiverBase::tr ("Unexpected rig error");
 }
 
+std::recursive_mutex& TransceiverBase::startup_mutex ()
+{
+  static std::recursive_mutex mutex;
+  return mutex;
+}
+
+// requests held back while do_start() was running
+void TransceiverBase::run_deferred ()
+{
+  if (start_in_progress_) return;
+  if (stop_pending_)
+    {
+      stop_pending_ = set_pending_ = false;
+      stop ();
+    }
+  else if (set_pending_)
+    {
+      set_pending_ = false;
+      if (!requested_.online ()) return; // do_start() failed, don't retry here
+      auto const state = pending_state_;
+      set (state, pending_sequence_number_);
+    }
+}
+
 void TransceiverBase::start (unsigned sequence_number) noexcept
 {
+  std::unique_lock<std::recursive_mutex> startup_guard {startup_mutex (), std::defer_lock};
+  if (defer_during_startup ())
+    {
+      if (QThread::currentThread ()->isInterruptionRequested ()) return;
+      startup_guard.lock ();
+      if (QThread::currentThread ()->isInterruptionRequested ()) return;
+    }
   CAT_TRACE ("#: " << sequence_number);
 
   QString message;
@@ -40,11 +71,20 @@ void TransceiverBase::start (unsigned sequence_number) noexcept
     {
       offline (message);
     }
+  run_deferred ();
 }
 
 void TransceiverBase::set (TransceiverState const& s,
                            unsigned sequence_number) noexcept
 {
+  if (start_in_progress_)
+    {
+      // each request carries the whole state, so the latest is enough
+      pending_state_ = s;
+      pending_sequence_number_ = sequence_number;
+      set_pending_ = true;
+      return;
+    }
   CAT_TRACE ("#: " << s);
 
   try {
@@ -127,7 +167,7 @@ void TransceiverBase::set (TransceiverState const& s,
             audio_cmd = true;
             requested_.tune (s.tune ());
           }
-          if (!audio_cmd) {
+          if (!audio_cmd || (ptt_with_audio_commands () && s.ptt () != requested_.ptt ())) {
             bool ptt_on {false};
             bool ptt_off {false};
             if (s.ptt () != requested_.ptt ())
@@ -203,6 +243,7 @@ void TransceiverBase::set (TransceiverState const& s,
     {
       offline (message);
     }
+  run_deferred ();
 }
 
 void TransceiverBase::startup ()
@@ -213,7 +254,9 @@ void TransceiverBase::startup ()
     {
       actual_.online (true);
       requested_.online (true);
+      start_in_progress_ = defer_during_startup ();
       auto res = do_start ();
+      start_in_progress_ = false;
       do_post_start ();
       Q_EMIT resolution (res);
     }
@@ -227,6 +270,7 @@ void TransceiverBase::startup ()
       CAT_TRACE ("startup");
       message = unexpected;
     }
+  start_in_progress_ = false;
   if (!message.isEmpty ())
     {
       offline (message);
@@ -266,6 +310,12 @@ void TransceiverBase::shutdown ()
 
 void TransceiverBase::stop () noexcept
 {
+  if (start_in_progress_)
+    {
+      stop_pending_ = true;
+      cancel_startup ();
+      return;
+    }
   CAT_TRACE ("stop");
   QString message;
   try

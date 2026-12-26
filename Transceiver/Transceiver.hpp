@@ -226,6 +226,14 @@ public:
   Q_SLOT virtual void start (unsigned sequence_number) noexcept = 0;
   Q_SLOT virtual void stop () noexcept = 0;
 
+  // Optional remote-radio input calibration. Network-audio rigs such as the
+  // K4 override these; other rigs keep the no-op default.
+  Q_SLOT virtual void calibrate_remote_input () {}
+  Q_SLOT virtual void cancel_remote_input_calibration () {}
+
+  // Settings' Test PTT for rigs that are keyed by their audio stream
+  Q_SLOT virtual void test_ptt (bool) {}
+
   //
   // asynchronous status updates
   //
@@ -246,6 +254,16 @@ public:
 
   // rig audio data transfer  w3sz tci
   Q_SIGNAL void tci_mod_active (bool);
+
+  // Elecraft K4 Remote
+  Q_SIGNAL void remote_input_calibration_progress (QString const& message,
+                                                   float gain) const;
+  Q_SIGNAL void remote_input_calibration_finished (bool success,
+                                                   QString const& message,
+                                                   float gain,
+                                                   QString const& radio_context) const;
+  Q_SIGNAL void remote_tx_error (QString const& message) const;
+  Q_SIGNAL void rf_power_setting (double value, bool milliwatts) const;
 
   // something went wrong - not recoverable, start new instance
   Q_SIGNAL void failure (QString const& reason) const;

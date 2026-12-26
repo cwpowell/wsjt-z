@@ -2,6 +2,7 @@
 #define TRANSCEIVER_BASE_HPP__
 
 #include <stdexcept>
+#include <mutex>
 
 #include <QString>
 
@@ -76,6 +77,10 @@ public:
             unsigned sequence_number) noexcept override final;
   void stop () noexcept override final;
 
+  // Application shutdown must not end the worker thread while a rig that
+  // defers work during startup is still inside its connection event loop.
+  static std::recursive_mutex& startup_mutex ();
+
   //
   // Query operations
   //
@@ -112,6 +117,16 @@ protected:
 
   virtual void do_ptt (bool = true) = 0;
   virtual void do_post_ptt (bool = true) {}
+
+  // Rigs that run an event loop while connecting return true here so that
+  // set() and stop() requests arriving meanwhile wait for do_start().
+  virtual bool defer_during_startup () const {return false;}
+  virtual void cancel_startup () {}
+
+  // Rigs that carry PTT and audio on one stream can receive both changes in a
+  // single state update. Return true to act on the PTT edge as well, rather
+  // than leaving it for the next update.
+  virtual bool ptt_with_audio_commands () const {return false;}
 
   virtual bool do_pre_update () {return true;}
 
@@ -168,6 +183,13 @@ private:
   TransceiverState actual_;
   TransceiverState last_;
   unsigned last_sequence_number_;    // from set state operation
+
+  void run_deferred ();
+  bool start_in_progress_ {false};
+  bool stop_pending_ {false};
+  bool set_pending_ {false};
+  TransceiverState pending_state_;
+  unsigned pending_sequence_number_ {0};
 };
 
 // some loggimg macros

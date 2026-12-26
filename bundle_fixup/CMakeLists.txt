@@ -44,6 +44,13 @@ if (APPLE OR WIN32)
       list (APPEND fixup_library_dirs "/usr/local/lib")
     endif ()
 
+    # MacPorts libraries, and its GCC/gfortran runtime
+    foreach (_macports_dir IN ITEMS /opt/local/lib /opt/local/lib/libgcc)
+      if (EXISTS "${_macports_dir}" AND CMAKE_Fortran_COMPILER MATCHES "^/opt/local/")
+        list (APPEND fixup_library_dirs "${_macports_dir}")
+      endif ()
+    endforeach ()
+
     # Add GCC/gfortran runtime directories used by Homebrew. These provide
     # @rpath/libquadmath*.dylib and @rpath/libgcc_s*.dylib.
     if (CMAKE_Fortran_COMPILER)

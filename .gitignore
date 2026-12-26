@@ -35,3 +35,5 @@ CLAUDE.md
 CLAUDE.local.md
 .anthropic/
 .aider*
+/build-macports/
+/build-k4-tests/

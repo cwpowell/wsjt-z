@@ -1,0 +1,20 @@
+WSJT-Z with a direct Elecraft K4 connection - beta
+
+1. Drag "WSJT-Z K4" to Applications.
+
+2. Open it. This beta is not registered with Apple, so macOS will refuse the
+   first time. Go to System Settings > Privacy & Security, scroll down, and
+   click "Open Anyway".
+
+3. If it complains about shared memory, do this once in Terminal, with this
+   disk image still open, and then restart the Mac:
+
+   sudo cp "/Volumes/WSJT-Z K4/com.wsjtx.sysctl.plist" /Library/LaunchDaemons/
+   sudo chown root:wheel /Library/LaunchDaemons/com.wsjtx.sysctl.plist
+
+4. Allow it to find devices on your local network when macOS asks.
+
+It uses the same settings as any WSJT-X or WSJT-Z you already have. To keep
+them apart, start it from Terminal like this:
+
+   open -n "/Applications/WSJT-Z K4.app" --args --rig-name K4

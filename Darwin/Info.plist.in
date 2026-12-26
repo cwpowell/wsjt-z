@@ -40,5 +40,7 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>This app requires microphone access to receive signals.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>WSJT-Z connects to your radio over the local network.</string>
 </dict>
 </plist>

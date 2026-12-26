@@ -156,6 +156,7 @@ public slots:
   void fastPick(int x0, int x1, int y);
 
 private:
+  void configure_power_slider ();
   void change_layout (std::size_t) override;
   void keyPressEvent (QKeyEvent *) override;
   void closeEvent(QCloseEvent *) override;
@@ -291,6 +292,7 @@ private slots:
   void on_outAttenuation_valueChanged (int);
   void rigOpen ();
   void handle_transceiver_update (Transceiver::TransceiverState const&);
+  void handle_k4_rf_power_setting (double, bool);
   void handle_transceiver_failure (QString const& reason);
   void on_actionAstronomical_data_toggled (bool);
   void on_actionQSYMessage_Creator_triggered();
@@ -1014,6 +1016,8 @@ private:
   bool m_tx_watchdog;           // true when watchdog triggered
   bool m_block_pwr_tooltip;
   bool m_PwrBandSetOK;
+  bool m_k4 {false};            // Pwr slider sets K4 RF watts, not audio level
+  int m_audio_attenuation {0};  // audio Pwr setting, kept while m_k4
   bool m_bDisplayedOnce;
   Frequency m_lastMonitoredFrequency;
   double m_toneSpacing;
