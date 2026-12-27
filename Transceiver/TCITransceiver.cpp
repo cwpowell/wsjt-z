@@ -430,6 +430,15 @@ int TCITransceiver::do_start ()
   commander_->open (url_);
   tci_done6();
   mysleep6(2000);
+  if (!inConnected && error_.isEmpty()) {
+    // slow to answer: give it longer, then time for it to tell its state
+    for (int i = 0; i < 24 && !inConnected && error_.isEmpty(); ++i) mysleep6(250);
+    if (inConnected) mysleep6(1000);
+    else if (error_.isEmpty()) {
+      commander_->abort();
+      throw error {tr ("No answer from the TCI server at %1").arg (server_)};
+    }
+  }
   busy_split_ = true;
   const QString cmd = CmdSplitEnable + SmDP + "false" + SmTZ;
   sendTextMessage(cmd);

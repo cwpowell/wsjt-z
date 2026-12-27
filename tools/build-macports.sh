@@ -177,7 +177,10 @@ cmake --build "$BUILD" -j "${JOBS:-$(sysctl -n hw.ncpu)}" 2>&1 | tee -a "$LOG"
 
 say "Assembling the app"
 rm -rf "$APP"
-cmake --install "$BUILD" 2>&1 | tee -a "$LOG"
+if ! cmake --install "$BUILD" 2>&1 | tee -a "$LOG"; then
+  rm -rf "$APP"             # half finished: it can start, but not work right
+  die "The app could not be put together. See the messages above, or $LOG"
+fi
 [ -x "$APP/Contents/MacOS/wsjtx" ] || die "The app was not assembled. See $LOG"
 
 # Opus is loaded at run time, so the bundling step above can't see it

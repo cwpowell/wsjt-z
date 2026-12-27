@@ -1758,6 +1758,9 @@ install (TARGETS ft8code jt65code jt9code jt4code msk144code
   )
 endif(WSJT_BUILD_UTILS)  
 
+# Not on macOS: WSJT-Z doesn't use these, and those of Hamlib 5 have no room for
+# the library paths that bundling writes into them, which stops the bundling.
+if (NOT APPLE)
 install (PROGRAMS
   ${RIGCTL_EXE}
   DESTINATION ${CMAKE_INSTALL_BINDIR}
@@ -1778,6 +1781,7 @@ install (PROGRAMS
   #COMPONENT runtime
   RENAME rigctlcom-wsjtx${CMAKE_EXECUTABLE_SUFFIX}
   )
+endif (NOT APPLE)
 
 install (FILES
   README
