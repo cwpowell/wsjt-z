@@ -16,7 +16,7 @@
 
 ---
 
-> **Unofficial version with a direct Elecraft K4 connection (beta).** Downloads for Mac and Ubuntu are on [this repository's releases page](../../releases); how it works is in [docs/K4_DIRECT.md](docs/K4_DIRECT.md). Please report problems with it here, not to the WSJT-Z developers. Everything below is about the original WSJT-Z.
+> **Unofficial version with a direct Elecraft K4 connection (beta).** Downloads for Windows, Mac and Ubuntu are on [this repository's releases page](../../releases). Start with the [Quickstart](docs/QUICKSTART.md); how the K4 connection works is in [docs/K4_DIRECT.md](docs/K4_DIRECT.md). Please report problems with it here, not to the WSJT-Z developers. Everything below is about the original WSJT-Z.
 
 WSJT-Z is a fork of [WSJT-X](https://wsjt.sourceforge.io/wsjtx.html) by **Joe Taylor K1JT** and the WSJT Development Group. Initially developed as an automation project, WSJT-Z now focuses on extending the operating workflow with deeper filtering, smarter automation, and a more responsive UI — while keeping full compatibility with the upstream WSJT-X protocols.
 

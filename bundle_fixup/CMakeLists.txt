@@ -142,8 +142,10 @@ if (APPLE OR WIN32)
     get_filename_component (usb_lib_dir ${Usb_LIBRARY} PATH)
     list (APPEND fixup_library_dirs ${usb_lib_dir})
 
-    get_filename_component (portaudio_lib_dir ${Portaudio_LIBRARY} PATH)
-    list (APPEND fixup_library_dirs ${portaudio_lib_dir}/../bin)
+    if (Portaudio_LIBRARY)
+      get_filename_component (portaudio_lib_dir ${Portaudio_LIBRARY} PATH)
+      list (APPEND fixup_library_dirs ${portaudio_lib_dir}/../bin)
+    endif ()
 
     get_filename_component (fftw_lib_dir ${FFTW3F_LIBRARY} PATH)
     list (APPEND fixup_library_dirs ${fftw_lib_dir})
@@ -200,6 +202,8 @@ if (APPLE OR WIN32)
     set (gp_tool "objdump")	# we want MinGW tool - not MSVC (See GetPrerequisites.cmake)
   endif (WIN32)
 
+  # cross builds gather their libraries in tools/build-windows.sh
+  if (NOT CMAKE_CROSSCOMPILING)
   INSTALL (CODE "
         get_filename_component (the_path \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${WSJT_PLUGIN_DESTINATION}\" REALPATH)
         file (GLOB_RECURSE QTPLUGINS \"\${the_path}/*${CMAKE_SHARED_LIBRARY_SUFFIX}\")
@@ -238,5 +242,6 @@ if (APPLE OR WIN32)
         endif ()"
     #COMPONENT runtime
     )
+  endif ()
 endif (APPLE OR WIN32)
 

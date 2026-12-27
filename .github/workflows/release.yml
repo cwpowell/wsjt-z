@@ -3,6 +3,9 @@ name: Build and release
 # Pushing a tag such as v2.0.23-k4.1 builds everything and publishes a beta
 # release under that tag. "Run workflow" on the Actions page only builds; the
 # results are then attached to that run.
+#
+# GitHub sometimes has no free Mac. The release is then published without the
+# Mac file, and "Re-run failed jobs" on that run adds it later.
 on:
   workflow_dispatch:
   push:
@@ -16,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install what the build needs
         run: |
           sudo apt-get update
@@ -50,29 +53,19 @@ jobs:
           status=0
           xvfb-run -a timeout 15 /usr/bin/wsjtx || status=$?
           test "$status" -eq 124
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: linux
           path: out/*
           if-no-files-found: error
 
   macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            name: apple-silicon
-          - runner: macos-15-intel
-            name: intel
-    runs-on: ${{ matrix.runner }}
-    # an Intel failure doesn't hold back the release
-    continue-on-error: ${{ matrix.name == 'intel' }}
+    runs-on: macos-15        # Apple Silicon
     timeout-minutes: 240
     env:
       MACPORTS_VERSION: 2.12.5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install MacPorts
         run: |
           pkg="MacPorts-$MACPORTS_VERSION-15-Sequoia.pkg"
@@ -85,7 +78,7 @@ jobs:
       - name: Build
         run: |
           mkdir out
-          DMG="$PWD/out/wsjtz-k4-macos15-${{ matrix.name }}.dmg" \
+          DMG="$PWD/out/wsjtz-k4-macos15-apple-silicon.dmg" \
             bash tools/build-macports.sh
       - name: Check that nothing outside the app is needed
         run: |
@@ -97,29 +90,94 @@ jobs:
             fi
           done | sort -u >needs.txt
           if grep -E '/opt/local|/opt/homebrew|/usr/local' needs.txt; then exit 1; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: macos-${{ matrix.name }}
+          name: macos
           path: out/*
           if-no-files-found: error
 
+  windows:
+    # Built on Linux with a Windows compiler: see tools/build-windows.sh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install what the build needs
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config dpkg-dev \
+            autoconf automake libtool texinfo unzip nsis tcl curl \
+            g++-mingw-w64-x86-64-posix gfortran-mingw-w64-x86-64-posix \
+            qtbase5-dev qttools5-dev qttools5-dev-tools libboost1.83-tools-dev
+      - name: Keep the libraries from the last build
+        uses: actions/cache@v5
+        with:
+          path: |
+            build-windows/prefix
+            build-windows/libs/*.done
+          key: windows-libs-${{ hashFiles('tools/build-windows.sh') }}
+      - name: Build
+        run: OUT="$PWD/out" bash tools/build-windows.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows
+          path: out/*
+          if-no-files-found: error
+
+  windows-check:
+    # install and start it on a real Windows
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows
+      - name: Install
+        run: |
+          $setup = Get-Item wsjtz-k4-windows-x64.exe
+          Start-Process -Wait $setup.FullName -ArgumentList '/S'
+          Get-Item "$env:LOCALAPPDATA\Programs\WSJT-Z K4\bin\wsjtx.exe"
+      - name: Start it
+        run: |
+          $bin = "$env:LOCALAPPDATA\Programs\WSJT-Z K4\bin"
+          # only Windows itself and the app's own folder may supply libraries
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $p = Start-Process -PassThru "$bin\wsjtx.exe"
+          Start-Sleep 30
+          if ($p.HasExited) { Write-Error "WSJT-Z stopped, code $($p.ExitCode)"; exit 1 }
+          if (-not (Get-Process jt9 -ErrorAction SilentlyContinue)) { Write-Error 'the decoder did not start'; exit 1 }
+          Stop-Process -Name wsjtx, jt9 -Force
+
   release:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [linux, macos]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') && contains(needs.*.result, 'success') }}
+    needs: [linux, macos, windows, windows-check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
           path: files
           merge-multiple: true
-      - name: Publish
+      - name: Leave out a Windows version that did not start
+        if: needs.windows-check.result != 'success'
+        run: rm -f files/*windows*
+      - name: Publish, or add to what is there
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          ls files
           (cd files && sha256sum -- * > SHA256SUMS.txt)
-          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --prerelease \
-            --title "WSJT-Z $GITHUB_REF_NAME (beta)" \
-            --notes-file docs/RELEASE_NOTES.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" files/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" files/* --verify-tag --prerelease \
+              --title "WSJT-Z $GITHUB_REF_NAME (beta)" \
+              --notes-file docs/RELEASE_NOTES.md
+          fi

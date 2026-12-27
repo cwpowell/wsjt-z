@@ -120,6 +120,10 @@ option (WSJT_GENERATE_DOCS "Generate documentation files." ON)
 option (WSJT_RIG_NONE_CAN_SPLIT "Allow split operation with \"None\" as rig.")
 option (WSJT_TRACE_UDP "Debugging option that turns on UDP message protocol diagnostics.")
 option (WSJT_BUILD_UTILS "Build simulators and code demonstrators." ON)
+CMAKE_DEPENDENT_OPTION (WSJT_OMNIRIG "OmniRig rig control. Building it needs OmniRig installed." ON
+  "WIN32" OFF)
+CMAKE_DEPENDENT_OPTION (WSJT_MAP65 "Build MAP65. Needs PortAudio." ON
+  "WIN32" OFF)
 option (WSJT_FOX_OTP "Enable Fox OTP Verification Messages." ON)
 CMAKE_DEPENDENT_OPTION (WSJT_QDEBUG_IN_RELEASE "Leave Qt debugging statements in Release configuration." OFF
   "NOT is_debug_build" OFF)
@@ -333,10 +337,13 @@ if (WIN32)
     killbyname.cpp
     )
 
-  set (wsjt_qt_CXXSRCS
-    ${wsjt_qt_CXXSRCS}
-    Transceiver/OmniRigTransceiver.cpp
-    )
+  if (WSJT_OMNIRIG)
+    set (wsjt_qt_CXXSRCS
+      ${wsjt_qt_CXXSRCS}
+      Transceiver/OmniRigTransceiver.cpp
+      )
+    add_definitions (-DWSJT_OMNIRIG)
+  endif ()
 endif (WIN32)
 
 set (wsjt_FSRCS
@@ -914,7 +921,7 @@ set_source_files_properties (lib/filbig.f90 PROPERTIES COMPILE_FLAGS "-Wno-alias
 set_property (SOURCE ${all_C_and_CXXSRCS} APPEND_STRING PROPERTY COMPILE_FLAGS " -include wsjtx_config.h")
 set_property (SOURCE ${all_C_and_CXXSRCS} APPEND PROPERTY OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wsjtx_config.h)
 
-if (WIN32)
+if (WSJT_OMNIRIG)
   # generate the OmniRig COM interface source
   find_program (DUMPCPP dumpcpp)
   if (DUMPCPP-NOTFOUND)
@@ -1035,7 +1042,9 @@ find_package (Qt5 COMPONENTS Widgets SerialPort Multimedia PrintSupport Sql Ling
 
 if (WIN32)
   add_definitions (-DQT_NEEDS_QTMAIN)
-  find_package (Qt5AxContainer REQUIRED)
+  if (WSJT_OMNIRIG)
+    find_package (Qt5AxContainer REQUIRED)
+  endif ()
 endif (WIN32)
 
 #
@@ -1502,10 +1511,10 @@ qt5_add_resources (wsjtx_RESOURCES_RCC
   )
 
 # AX COM servers
-if (WIN32)
+if (WSJT_OMNIRIG)
   include (QtAxMacros)
   wrap_ax_server (GENAXSRCS ${AXSERVERSRCS})
-endif (WIN32)
+endif (WSJT_OMNIRIG)
 
 #
 # targets dependent on Qt
@@ -1521,9 +1530,9 @@ add_library (wsjt_qt STATIC ${wsjt_qt_CXXSRCS} ${wsjt_qt_GENUISRCS} ${GENAXSRCS}
 # set wsjtx_udp exports to static variants
 target_compile_definitions (wsjt_qt PUBLIC UDP_STATIC_DEFINE)
 target_link_libraries (wsjt_qt Hamlib::Hamlib Boost::log qcp Qt5::Widgets Qt5::Network Qt5::Sql Qt5::WebSockets)
-if (WIN32)
+if (WSJT_OMNIRIG)
   target_link_libraries (wsjt_qt Qt5::AxContainer Qt5::AxBase)
-endif (WIN32)
+endif (WSJT_OMNIRIG)
 
 # build a library of package Qt functionality used in Fortran utilities
 add_library (fort_qt STATIC ${fort_qt_CXXSRCS})
@@ -1582,7 +1591,7 @@ else (${OPENMP_FOUND} OR APPLE)
   target_link_libraries (jt9 wsjt_fort wsjt_cxx fort_qt)
 endif (${OPENMP_FOUND} OR APPLE)
 
-if (WIN32)
+if (WSJT_MAP65)
   find_package (Portaudio REQUIRED)
   add_subdirectory (map65)
 endif ()
@@ -1823,7 +1832,8 @@ install (DIRECTORY
 # OpenSSL runtime DLLs for PSKReporter / hamlib network TLS on Windows.
 # Without these Qt's QSslSocket reports "TLS initialization failed" and
 # PSKReporter spotting fails. Mirrors wsjtx-orig.
-if (WIN32)
+# tools/build-windows.sh brings its own
+if (WIN32 AND NOT CMAKE_CROSSCOMPILING)
   install (FILES
     contrib/tls/libssl-1_1.dll
     contrib/tls/libcrypto-1_1.dll
@@ -1832,7 +1842,7 @@ if (WIN32)
     DESTINATION ${CMAKE_INSTALL_BINDIR}
     #COMPONENT runtime
   )
-endif (WIN32)
+endif (WIN32 AND NOT CMAKE_CROSSCOMPILING)
 
 #
 # Mac installer files

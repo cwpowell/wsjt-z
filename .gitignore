@@ -37,3 +37,4 @@ CLAUDE.local.md
 .aider*
 /build-macports/
 /build-k4-tests/
+/build-windows/
