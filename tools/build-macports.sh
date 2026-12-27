@@ -188,16 +188,18 @@ install_name_tool -id "@executable_path/../Frameworks/libopus.0.dylib" \
   "$APP/Contents/Frameworks/libopus.0.dylib"
 
 say "Signing for use on this Mac"
-# bundling rewrote library paths, which breaks signatures; Apple Silicon
-# refuses to run code without a valid one
-find "$APP/Contents" -type f \( -name '*.dylib' -o -perm -u+x \) -print |
-while IFS= read -r f; do
-  if file -b "$f" | grep -q 'Mach-O'; then
-    codesign --force --sign - "$f" >>"$LOG" 2>&1 || die "Could not sign $f"
-  fi
-done
-codesign --force --deep --sign - "$APP" >>"$LOG" 2>&1 || die "Could not sign the app. See $LOG"
-codesign --verify --deep "$APP" || die "The app signature did not verify."
+# Sign Opus first: the app can't be signed while something in it is not, and
+# MacPorts doesn't sign its Intel libraries. The rest was signed as it was
+# bundled, and is signed again here with the app.
+codesign --force --sign - "$APP/Contents/Frameworks/libopus.0.dylib" 2>&1 | tee -a "$LOG" ||
+  die "Could not sign the Opus library."
+codesign --force --deep --sign - --timestamp=none \
+  --entitlements "$SRC/Darwin/entitlements.plist" "$APP" 2>&1 | tee -a "$LOG" ||
+  die "Could not sign the app."
+codesign --verify --deep --verbose=2 "$APP" 2>&1 | tee -a "$LOG" ||
+  die "The app signature did not verify."
+# this one uses the bundled Qt and needs no screen
+"$APP/Contents/MacOS/wsjtx_app_version" -v || die "The programs in the app don't start."
 
 if [ -n "${DMG:-}" ]; then
   say "Making the disk image"
@@ -206,7 +208,12 @@ if [ -n "${DMG:-}" ]; then
   cp -R "$APP" "$WORK/dmg/WSJT-Z K4.app"
   cp "$STAGE/com.wsjtx.sysctl.plist" "$SRC/docs/MAC_INSTALL.txt" "$WORK/dmg/"
   ln -s /Applications "$WORK/dmg/Applications"
-  hdiutil create -volname "WSJT-Z K4" -srcfolder "$WORK/dmg" -ov -format UDZO "$DMG"
+  # now and then this fails with "Resource busy", so try again
+  for try in 1 2 3; do
+    hdiutil create -volname "WSJT-Z K4" -srcfolder "$WORK/dmg" -ov -format UDZO "$DMG" && break
+    [ "$try" -lt 3 ] || die "Could not make the disk image."
+    sleep 10
+  done
 fi
 
 SHMMAX="$(sysctl -n kern.sysv.shmmax)"
