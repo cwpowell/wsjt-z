@@ -78,6 +78,8 @@ SignalMeter::SignalMeter (QWidget * parent)
 {
   auto outer_layout = new QVBoxLayout;
   outer_layout->setSpacing (0);
+  // the default margins are so wide on macOS that no room is left for the bar
+  outer_layout->setContentsMargins (4, 4, 4, 4);
 
   auto inner_layout = new QHBoxLayout;
   inner_layout->setContentsMargins (1, 0, 0, 0);

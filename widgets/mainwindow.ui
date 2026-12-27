@@ -4774,7 +4774,7 @@ list. The list can be maintained in Settings (F2).</string>
             </property>
             <property name="minimumSize">
              <size>
-              <width>20</width>
+              <width>46</width>
               <height>0</height>
              </size>
             </property>
