@@ -48,10 +48,10 @@ jobs:
       - name: Check that it installs and starts
         run: |
           sudo apt-get install -y ./out/*.deb xvfb
-          if ldd /usr/bin/wsjtx | grep 'not found'; then exit 1; fi
+          if ldd /usr/bin/wsjtz | grep 'not found'; then exit 1; fi
           # still running after 15 seconds (timeout's 124) means it started
           status=0
-          xvfb-run -a timeout 15 /usr/bin/wsjtx || status=$?
+          xvfb-run -a timeout 15 /usr/bin/wsjtz || status=$?
           test "$status" -eq 124
       - uses: actions/upload-artifact@v6
         with:
@@ -82,7 +82,7 @@ jobs:
             bash tools/build-macports.sh
       - name: Check that nothing outside the app is needed
         run: |
-          app=build-macports/app/wsjtx.app
+          app=build-macports/app/wsjtz.app
           find "$app/Contents" -type f -print0 | while IFS= read -r -d '' f; do
             if file -b "$f" | grep -q Mach-O; then
               own="$(otool -D "$f" | tail -n +2)"     # a library's own name
@@ -141,17 +141,17 @@ jobs:
         run: |
           $setup = Get-Item wsjtz-k4-windows-x64.exe
           Start-Process -Wait $setup.FullName -ArgumentList '/S'
-          Get-Item "$env:LOCALAPPDATA\Programs\WSJT-Z K4\bin\wsjtx.exe"
+          Get-Item "$env:LOCALAPPDATA\Programs\WSJT-Z K4\bin\wsjtz.exe"
       - name: Start it
         run: |
           $bin = "$env:LOCALAPPDATA\Programs\WSJT-Z K4\bin"
           # only Windows itself and the app's own folder may supply libraries
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $p = Start-Process -PassThru "$bin\wsjtx.exe"
+          $p = Start-Process -PassThru "$bin\wsjtz.exe"
           Start-Sleep 30
           if ($p.HasExited) { Write-Error "WSJT-Z stopped, code $($p.ExitCode)"; exit 1 }
           if (-not (Get-Process jt9 -ErrorAction SilentlyContinue)) { Write-Error 'the decoder did not start'; exit 1 }
-          Stop-Process -Name wsjtx, jt9 -Force
+          Stop-Process -Name wsjtz, jt9 -Force
 
   release:
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') && contains(needs.*.result, 'success') }}

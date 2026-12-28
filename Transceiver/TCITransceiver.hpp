@@ -248,6 +248,7 @@ private:
   bool tci_Ready;
   bool ESDR3;
   bool HPSDR;
+  bool rf_drive_ {false};       // k3panel: "drive" is the radio's RF power in watts
   bool tx_top_;
   bool band_change;
   bool band_change2;

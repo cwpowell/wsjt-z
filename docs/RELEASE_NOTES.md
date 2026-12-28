@@ -13,6 +13,12 @@ devices and no other program in between. Try it into a dummy load first.
 Setting it up is in `docs/QUICKSTART.md` in this repository: "Elecraft K4 Remote"
 for a K4, or "TCI Client RX1" for a K3 through k3panel.
 
+The program file is now called `wsjtz` instead of `wsjtx`. Settings and logs stay
+where they were.
+
+With a K3 through k3panel, the Pwr slider sets the K3's power in watts, and SWR
+shows while transmitting. This needs the matching k3panel version.
+
 Also fixed: with a "TCI Client" rig, WSJT-Z now follows the radio's dial.
 
 This is an unofficial version. Please report problems here, not to the WSJT-Z

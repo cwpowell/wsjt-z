@@ -407,6 +407,7 @@ public:
   Q_SIGNAL void transceiver_TCIframesWritten (qint64) const;
   Q_SIGNAL void transceiver_TCImodActive (bool) const;
   Q_SIGNAL void transceiver_rf_power_setting (double value, bool milliwatts) const;
+  Q_SIGNAL void transceiver_tx_meter (double watts, double swr) const;
 
   // A protected K4 transmission was refused or stopped. Unlike a CAT
   // failure the connection stays up.

@@ -35,7 +35,8 @@ click **Open Anyway**. If WSJT-Z complains about shared memory, follow
 
     sudo apt install ./wsjtz-k4-ubuntu24.04-amd64.deb
 
-It takes the place of the regular `wsjtx` package. Start it with `wsjtx`.
+It takes the place of the regular `wsjtx` package. Start it with `wsjtz`, or from
+the applications menu.
 
 ## First settings
 
@@ -119,7 +120,15 @@ stop.
 | Radio | Set the audio with | Aim for | Set the power with |
 | --- | --- | --- | --- |
 | K4 | Calibrate Remote Input | ALC at 5 | WSJT-Z's **Pwr** slider |
-| K3 | **TX level** on k3panel's Bridge tab | 4 ALC bars, the 5th just flickering | The K3's power control |
+| K3 | **TX level** on k3panel's Bridge tab | 4 ALC bars, the 5th just flickering | WSJT-Z's **Pwr** slider |
+
+On both radios the Pwr slider is in watts and follows the radio's own control. On
+a K3 it needs a k3panel that can set power; with an older one it is an audio
+level, so leave it at the top. For a K3, SWR shows at the bottom right while you
+transmit, if **Mtr** in k3panel is on Auto or PWR.
+
+If a K3 shows no ALC or power, the audio may be far too strong. Turn down
+**Mic gain** on k3panel's Transmit tab, to about 10, and **TX level**, to about 30%.
 
 Press **Halt Tx** while transmitting and check that the radio goes straight back
 to receive.

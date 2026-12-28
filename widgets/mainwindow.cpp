@@ -1058,7 +1058,8 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
   connect (&m_config, &Configuration::transceiver_failure, this, &MainWindow::handle_transceiver_failure);
   connect (&m_config, &Configuration::transceiver_TCIframesWritten, this, &MainWindow::dataSink);
   connect (&m_config, &Configuration::transceiver_TCImodActive, this, &MainWindow::tci_mod_active);
-  connect (&m_config, &Configuration::transceiver_rf_power_setting, this, &MainWindow::handle_k4_rf_power_setting);
+  connect (&m_config, &Configuration::transceiver_rf_power_setting, this, &MainWindow::handle_rf_power_setting);
+  connect (&m_config, &Configuration::transceiver_tx_meter, this, &MainWindow::handle_tx_meter);
   connect (&m_config, &Configuration::remote_tx_error, this, [this] (QString const& reason) {
       // a protection trip must also end Auto CQ and Auto Call, which would
       // otherwise key the K4 again on the next period
@@ -1321,7 +1322,7 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
   if(m_tci_audio)
   {
     QTimer::singleShot (5000, [=] {
-      if (!m_k4) {
+      if (!m_rf_slider) {
         int attVal = ui->outAttenuation->value();
         ui->outAttenuation->setValue(0);
         ui->outAttenuation->setValue(attVal);
@@ -1675,7 +1676,7 @@ void MainWindow::writeSettings()
 // m_settings->setValue("ShMsgs",m_bShMsgs);
   m_settings->setValue("SWL",ui->cbSWL->isChecked());
   m_settings->setValue ("DialFreq", QVariant::fromValue(m_lastMonitoredFrequency));
-  m_settings->setValue("OutAttenuation", m_k4 ? m_audio_attenuation : ui->outAttenuation->value ());
+  m_settings->setValue("OutAttenuation", m_rf_slider ? m_audio_attenuation : ui->outAttenuation->value ());
   m_settings->setValue("NoSuffix",m_noSuffix);
   m_settings->setValue("GUItab",ui->tabWidget->currentIndex());
   m_settings->setValue("OutBufSize",outBufSize);
@@ -3612,6 +3613,13 @@ void MainWindow::createStatusBar()                           //createStatusBar
   band_hopping_label.setAlignment (Qt::AlignHCenter);
   band_hopping_label.setMinimumSize (QSize {90, 18});
   band_hopping_label.setFrameStyle (QFrame::Panel | QFrame::Sunken);
+
+  swr_label.setAlignment (Qt::AlignHCenter);
+  swr_label.setMinimumSize (QSize {60, 18});
+  swr_label.setFrameStyle (QFrame::Panel | QFrame::Sunken);
+  swr_label.hide ();
+  statusBar()->addPermanentWidget (&swr_label);
+  handle_tx_meter (0., 0.);
 
   statusBar()->addPermanentWidget(&progressBar);
   progressBar.setMinimumSize (QSize {150, 18});
@@ -10842,7 +10850,7 @@ void MainWindow::band_changed (Frequency f)
   auto const&curBand = ui->bandComboBox->currentText();
   
   // Set the attenuation value if options are checked
-  if (!m_k4 && m_config.pwrBandTxMemory() && !m_tune) {
+  if (!m_rf_slider && m_config.pwrBandTxMemory() && !m_tune) {
     if (m_pwrBandTxMemory.contains(curBand)) {
       ui->outAttenuation->setValue(m_pwrBandTxMemory[curBand].toInt());
     }
@@ -10948,7 +10956,7 @@ void MainWindow::on_tuneButton_clicked (bool checked)
   if (lastChecked == checked) return;
   lastChecked = checked;
   if (checked && m_tune==false) { // we're starting tuning so remember Tx and change pwr to Tune value
-    if (!m_k4 && m_config.pwrBandTuneMemory ()) {
+    if (!m_rf_slider && m_config.pwrBandTuneMemory ()) {
       auto const& curBand = ui->bandComboBox->currentText();
       m_pwrBandTxMemory[curBand] = ui->outAttenuation->value(); // remember our Tx pwr
       m_PwrBandSetOK = false;
@@ -10978,7 +10986,7 @@ void MainWindow::end_tuning ()
     else
         on_stopTxButton_clicked ();
   // we're turning off so remember our Tune pwr setting and reset to Tx pwr
-  if (!m_k4 && (m_config.pwrBandTuneMemory() || m_config.pwrBandTxMemory())) {
+  if (!m_rf_slider && (m_config.pwrBandTuneMemory() || m_config.pwrBandTxMemory())) {
     auto const& curBand = ui->bandComboBox->currentText();
     m_pwrBandTuneMemory[curBand] = ui->outAttenuation->value(); // remember our Tune pwr
     m_PwrBandSetOK = false;
@@ -11158,7 +11166,7 @@ void MainWindow::handle_transceiver_update (Transceiver::TransceiverState const&
     {
       // initializing
       on_monitorButton_clicked (!(m_config.monitor_off_at_startup() or m_mode=="Echo"));
-      if (m_k4 && m_tci_audio)
+      if (m_rf_slider && m_tci_audio)
         {
           // a new connection starts with default timing
           Q_EMIT m_config.transceiver_period (m_TRperiod);
@@ -11211,37 +11219,50 @@ void MainWindow::handle_transceiver_update (Transceiver::TransceiverState const&
   ui->readFreq->setText (s.split () ? "S" : "");
 }
 
-// The Pwr slider is an audio attenuator for every rig but the direct K4
-// connection, where it is the K4's own RF power setting. The two scales never
-// mix: the audio value is put aside while the K4 is in use.
+// The Pwr slider is an audio attenuator for every rig but two, where it is the
+// radio's own RF power setting: the direct K4 connection, and a TCI server that
+// says it can set the power (k3panel). The two scales never mix: the audio value
+// is put aside while the slider is in watts.
 void MainWindow::configure_power_slider ()
 {
-  bool const k4 = m_config.is_k4 ();
-  if (k4 == m_k4) return;
-  if (k4) m_audio_attenuation = ui->outAttenuation->value ();
-  m_k4 = k4;
+  bool const was_k4 = m_k4;
+  m_k4 = m_config.is_k4 ();
+  if (m_k4 || !m_config.is_tci ()) m_tci_rf = false;
+  bool const rf = m_k4 || m_tci_rf;
+  swr_label.setVisible (m_tci_rf);
+  if (rf == m_rf_slider && m_k4 == was_k4) return;
+  if (!m_rf_slider) m_audio_attenuation = ui->outAttenuation->value ();
+  m_rf_slider = rf;
   {
     QSignalBlocker blocker {ui->outAttenuation};
-    ui->outAttenuation->setMaximum (k4 ? 199 : 450);
-    ui->outAttenuation->setInvertedAppearance (!k4);
-    ui->outAttenuation->setInvertedControls (!k4);
-    ui->outAttenuation->setValue (k4 ? 0 : m_audio_attenuation);
+    ui->outAttenuation->setRange (m_tci_rf ? 1 : 0, m_k4 ? 199 : m_tci_rf ? 110 : 450);
+    ui->outAttenuation->setInvertedAppearance (!rf);
+    ui->outAttenuation->setInvertedControls (!rf);
+    ui->outAttenuation->setValue (rf ? 0 : m_audio_attenuation);
   }
-  // for the K4, enabled when it reports its power setting
-  ui->outAttenuation->setEnabled (!k4);
-  ui->outAttenuation->setToolTip (k4 ? tr ("Waiting for the K4 RF power setting")
+  // in watts, enabled when the radio reports its power setting
+  ui->outAttenuation->setEnabled (!rf);
+  ui->outAttenuation->setToolTip (rf ? tr ("Waiting for the radio's RF power setting")
                                      : tr ("Adjust Tx audio level"));
   ui->label_16->setText (tr ("Pwr"));
   ui->label_16->setToolTip (QString {});
-  if (!k4) on_outAttenuation_valueChanged (m_audio_attenuation);
+  if (!rf) on_outAttenuation_valueChanged (m_audio_attenuation);
 }
 
-void MainWindow::handle_k4_rf_power_setting (double value, bool milliwatts)
+// a negative value says that the rig has no RF power setting to offer
+void MainWindow::handle_rf_power_setting (double value, bool milliwatts)
 {
-  if (!m_k4) return;
-  auto const display = format_k4_power (value, milliwatts);
+  if (!m_k4 && m_config.is_tci () && m_tci_rf != (value >= 0.))
+    {
+      m_tci_rf = value >= 0.;
+      configure_power_slider ();
+    }
+  if (!m_rf_slider || value < 0.) return;
+  auto const rig = m_k4 ? QStringLiteral ("K4") : QStringLiteral ("K3");
+  auto const display = m_k4 ? format_k4_power (value, milliwatts)
+                            : QStringLiteral ("%1 W").arg (qRound (value));
   ui->label_16->setText (display);
-  ui->label_16->setToolTip (tr ("K4 RF power setting confirmed by radio: %1").arg (display));
+  ui->label_16->setToolTip (tr ("%1 RF power setting confirmed by radio: %2").arg (rig, display));
   if (milliwatts)
     {
       ui->outAttenuation->setEnabled (false);
@@ -11252,10 +11273,19 @@ void MainWindow::handle_k4_rf_power_setting (double value, bool milliwatts)
   if (!ui->outAttenuation->isSliderDown ()) // don't fight a drag
     {
       QSignalBlocker blocker {ui->outAttenuation};
-      ui->outAttenuation->setValue (slider_from_k4_power (value));
+      ui->outAttenuation->setValue (m_k4 ? slider_from_k4_power (value) : qRound (value));
     }
   ui->outAttenuation->setEnabled (true);
-  ui->outAttenuation->setToolTip (tr ("Set K4 RF output power. Radio readback: %1").arg (display));
+  ui->outAttenuation->setToolTip (tr ("Set %1 RF output power. Radio readback: %2").arg (rig, display));
+}
+
+void MainWindow::handle_tx_meter (double watts, double swr)
+{
+  bool const reading = swr >= 1.;
+  swr_label.setText (reading ? tr ("SWR %1").arg (swr, 0, 'f', 1) : tr ("SWR -"));
+  swr_label.setStyleSheet (swr >= 3. ? "QLabel{color: #ffffff; background-color: #ff0000}" : "");
+  swr_label.setToolTip (reading && watts > 0. ? tr ("About %1 W forward").arg (qRound (watts))
+                                              : tr ("SWR while transmitting"));
 }
 
 void MainWindow::handle_transceiver_failure (QString const& reason)
@@ -11568,14 +11598,14 @@ void MainWindow::transmit (double snr)
 
 void MainWindow::on_outAttenuation_valueChanged (int a)
 {
-  if (m_k4) {
-    auto const watts = k4_power_from_slider (a);
-    auto const display = format_k4_power (watts, false);
+  if (m_rf_slider) {
+    auto const watts = m_k4 ? k4_power_from_slider (a) : double (a);
+    auto const display = m_k4 ? format_k4_power (watts, false) : QStringLiteral ("%1 W").arg (a);
     ui->label_16->setText (display);
     if (ui->outAttenuation->hasFocus () && !m_block_pwr_tooltip) {
-      QToolTip::showText (QCursor::pos (), tr ("Set K4 RF output power to %1").arg (display), ui->outAttenuation);
+      QToolTip::showText (QCursor::pos (), tr ("Set RF output power to %1").arg (display), ui->outAttenuation);
     }
-    Q_EMIT m_config.transceiver_txvolume (watts);
+    Q_EMIT m_config.transceiver_txvolume (m_k4 ? watts : -watts); // see TCITransceiver
     return;
   }
   QString tt_str;

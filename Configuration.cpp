@@ -4207,6 +4207,8 @@ bool Configuration::impl::open_rig (bool force)
                                        this, &Configuration::impl::handle_k4_tx_error);
           rig_connections_ << connect (rig.get (), &Transceiver::rf_power_setting,
                                        this, &Configuration::impl::handle_k4_rf_power_setting);
+          rig_connections_ << connect (rig.get (), &Transceiver::tx_meter,
+                                       self_, &Configuration::transceiver_tx_meter);
           rig_connections_ << connect (rig.get (), &Transceiver::update, this, &Configuration::impl::handle_transceiver_update);
           rig_connections_ << connect (rig.get (), &Transceiver::failure, this, &Configuration::impl::handle_transceiver_failure);
 
@@ -4600,8 +4602,9 @@ void Configuration::impl::handle_k4_rf_power_setting (double value, bool milliwa
 {
   // Later state requests must carry the radio's confirmed watts value, but an
   // X-range response is expressed in milliwatts and must never be resent as L/H.
-  if (!milliwatts)
-    cached_rig_state_.txvolume (value);
+  // A TCI rig is asked for watts as a negative value, see do_txvolume there.
+  if (!milliwatts && value >= 0.)
+    cached_rig_state_.txvolume (is_k4_rig (rig_params_.rig_name) ? value : -value);
   Q_EMIT self_->transceiver_rf_power_setting (value, milliwatts);
 }
 

@@ -38,7 +38,7 @@ if [ -f "$HERE/../Transceiver/K4RemoteTransceiver.cpp" ]; then
   BUILD="$WORK/build"
 fi
 STAGE="$WORK/app"
-APP="$STAGE/wsjtx.app"
+APP="$STAGE/wsjtz.app"
 LOG="$WORK/build.log"
 
 say ()  { printf '\n==> %s\n' "$*"; }
@@ -156,6 +156,8 @@ fi
 say "Configuring"
 # build for the macOS you are on, as the MacPorts libraries are
 TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
+# an earlier build remembers the app by its old name
+if grep -qs 'wsjtx\.app' "$BUILD/CMakeCache.txt"; then rm "$BUILD/CMakeCache.txt"; fi
 cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES="$(uname -m)" \
@@ -176,12 +178,12 @@ say "Building (log: $LOG)"
 cmake --build "$BUILD" -j "${JOBS:-$(sysctl -n hw.ncpu)}" 2>&1 | tee -a "$LOG"
 
 say "Assembling the app"
-rm -rf "$APP"
+rm -rf "$APP" "$STAGE/wsjtx.app"    # the second is its name in earlier builds
 if ! cmake --install "$BUILD" 2>&1 | tee -a "$LOG"; then
   rm -rf "$APP"             # half finished: it can start, but not work right
   die "The app could not be put together. See the messages above, or $LOG"
 fi
-[ -x "$APP/Contents/MacOS/wsjtx" ] || die "The app was not assembled. See $LOG"
+[ -x "$APP/Contents/MacOS/wsjtz" ] || die "The app was not assembled. See $LOG"
 
 # Opus is loaded at run time, so the bundling step above can't see it
 mkdir -p "$APP/Contents/Frameworks"

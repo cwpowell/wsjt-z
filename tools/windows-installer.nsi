@@ -15,7 +15,7 @@ SetCompressor /SOLID lzma
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\bin\wsjtx.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\bin\wsjtz.exe"
 !insertmacro MUI_PAGE_LICENSE "${APP}\COPYING"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -26,7 +26,8 @@ SetCompressor /SOLID lzma
 Section
   ; a running copy can't be replaced
   ClearErrors
-  Delete "$INSTDIR\bin\wsjtx.exe"
+  Delete "$INSTDIR\bin\wsjtz.exe"
+  Delete "$INSTDIR\bin\wsjtx.exe"          ; its name in the first builds
   IfErrors 0 +3
     MessageBox MB_ICONSTOP "WSJT-Z K4 is running. Close it, then install again." /SD IDOK
     Abort
@@ -36,12 +37,12 @@ Section
   SetOutPath "$INSTDIR"
   File /r "${APP}\*.*"
   SetOutPath "$INSTDIR\bin"
-  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\bin\wsjtx.exe"
-  CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\bin\wsjtx.exe"
+  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\bin\wsjtz.exe"
+  CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\bin\wsjtz.exe"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\bin\wsjtx.exe"
+  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\bin\wsjtz.exe"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
 SectionEnd
 

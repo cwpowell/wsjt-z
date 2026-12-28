@@ -34,7 +34,7 @@ K4RemoteAudioCodec::K4RemoteAudioCodec() {
   // the Xiph runtime shipped with this application. Calling that DLL through
   // the Xiph ABI corrupts the heap after RX streaming begins. QK4 Windows links
   // its controlled Opus runtime; preserve that invariant here by loading only
-  // a DLL located beside wsjtx.exe.
+  // a DLL located beside wsjtz.exe.
   auto const application_directory = QCoreApplication::applicationDirPath();
   for (auto const &name : {QStringLiteral("libopus-0.dll"),
                            QStringLiteral("opus.dll")}) {

@@ -265,6 +265,9 @@ public:
   Q_SIGNAL void remote_tx_error (QString const& message) const;
   Q_SIGNAL void rf_power_setting (double value, bool milliwatts) const;
 
+  // transmitted power in watts and SWR, 0 when there is no reading
+  Q_SIGNAL void tx_meter (double watts, double swr) const;
+
   // something went wrong - not recoverable, start new instance
   Q_SIGNAL void failure (QString const& reason) const;
 

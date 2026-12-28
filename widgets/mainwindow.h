@@ -292,7 +292,8 @@ private slots:
   void on_outAttenuation_valueChanged (int);
   void rigOpen ();
   void handle_transceiver_update (Transceiver::TransceiverState const&);
-  void handle_k4_rf_power_setting (double, bool);
+  void handle_rf_power_setting (double, bool);
+  void handle_tx_meter (double, double);
   void handle_transceiver_failure (QString const& reason);
   void on_actionAstronomical_data_toggled (bool);
   void on_actionQSYMessage_Creator_triggered();
@@ -847,6 +848,7 @@ private:
   QLabel band_hopping_label;
   QLabel ndecodes_label;
   QLabel mode_switch_status_label;
+  QLabel swr_label;
   QProgressBar progressBar;
   QLabel watchdog_label;
 
@@ -1016,8 +1018,10 @@ private:
   bool m_tx_watchdog;           // true when watchdog triggered
   bool m_block_pwr_tooltip;
   bool m_PwrBandSetOK;
-  bool m_k4 {false};            // Pwr slider sets K4 RF watts, not audio level
-  int m_audio_attenuation {0};  // audio Pwr setting, kept while m_k4
+  bool m_k4 {false};            // direct K4 connection
+  bool m_tci_rf {false};        // TCI server that can set the radio's RF power
+  bool m_rf_slider {false};     // Pwr slider sets RF watts, not audio level
+  int m_audio_attenuation {0};  // audio Pwr setting, kept while m_rf_slider
   bool m_bDisplayedOnce;
   Frequency m_lastMonitoredFrequency;
   double m_toneSpacing;

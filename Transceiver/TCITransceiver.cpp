@@ -388,6 +388,7 @@ int TCITransceiver::do_start ()
   tci_Ready = false;
   ESDR3 = false;
   HPSDR = false;
+  rf_drive_ = false;
   band_change = false;
   trxA = 0;
   trxB = 0;
@@ -488,6 +489,8 @@ int TCITransceiver::do_start ()
       sendTextMessage(cmd);
     }
     if (stream_audio_) do_audio(true);
+    if (rf_drive_) txAtten = 0; // the level is set once, at the radio
+    else Q_EMIT rf_power_setting (-1., false); // Pwr is an audio level here
 
     CAT_TRACE ("TCITransceiver started\n");
     return 0;
@@ -670,6 +673,7 @@ void TCITransceiver::onMessageReceived(const QString &str)
       case Cmd_SWR:
         printf("%s Cmd_SWR : %s\n",QDateTime::QDateTime::currentDateTimeUtc().toString("hh:mm:ss.zzz").toStdString().c_str(),args.join("|").toStdString().c_str());
         swr_ = 10 * args.at(0).split(".")[0].toInt() + args.at(0).split(".")[1].toInt();
+        if (rf_drive_) Q_EMIT tx_meter (power_ / 10., swr_ / 10.);
         break;
       case Cmd_Power:
         power_ = 10 * args.at(0).split(".")[0].toInt() + args.at(0).split(".")[1].toInt();
@@ -749,6 +753,7 @@ void TCITransceiver::onMessageReceived(const QString &str)
           if (ESDR3 || HPSDR) drive_ = args.at(1); else drive_ = args.at(0);
           if (requested_drive_.isEmpty()) requested_drive_ = drive_;
           busy_drive_ = false;
+          if (rf_drive_) Q_EMIT rf_power_setting (drive_.toDouble (), false);
         }
         break;
       case Cmd_Volume:
@@ -829,6 +834,7 @@ void TCITransceiver::onMessageReceived(const QString &str)
         printf("%s CmdVersion : %s\n",QDateTime::QDateTime::currentDateTimeUtc().toString("hh:mm:ss.zzz").toStdString().c_str(),args.join("|").toStdString().c_str());
         if(args.at(0)=="ExpertSDR3") ESDR3 = true;
         else if (args.at(0)=="Thetis") HPSDR = true;
+        else if (args.at(0)=="k3panel" && args.value(1).toDouble() >= 2.) rf_drive_ = true;
         break;
       case Cmd_Device:
         printf("%s CmdDevice : %s\n",QDateTime::QDateTime::currentDateTimeUtc().toString("hh:mm:ss.zzz").toStdString().c_str(),args.join("|").toStdString().c_str());
@@ -1074,7 +1080,18 @@ void TCITransceiver::do_volume (qreal volume)
 
 void TCITransceiver::do_txvolume (qreal txvolume)
 {
-  txAtten = txvolume;
+  // Not negative: audio attenuation in dB. Negative: RF power in watts, for a
+  // server that can set it, so that neither can be taken for the other.
+  if (!rf_drive_) {
+    if (txvolume >= 0.) txAtten = txvolume;
+    return;
+  }
+  txAtten = 0;
+  auto const watts = QString::number (qRound (-txvolume));
+  if (txvolume < 0. && watts != drive_ && tci_Ready && inConnected && _power_) {
+    drive_ = watts;             // k3panel answers with what the radio says
+    sendTextMessage (CmdDrive + SmDP + watts + SmTZ);
+  }
 }
 
 void TCITransceiver::do_blocksize (qint32 blocksize)
