@@ -101,6 +101,7 @@ class WSPRBandHopping;
 class UnfilteredView;
 class PSKReporterWidget;
 class DXStationMap;
+class SpotsMap;
 
 class HelpTextWindow;
 class WSPRNet;
@@ -466,6 +467,7 @@ private slots:
      void on_actionUnfiltered_View_triggered();
      void on_actionPSKReporter_triggered();
      void on_actionDXStationMap_triggered();
+     void on_actionSpotsMap_triggered();
      void updateQsoCounter(bool increment);
      void on_txFirstCheckBox_toggled();
     void update_tx5(const QString &qsy_text);
@@ -777,6 +779,7 @@ private:
   QScopedPointer<UnfilteredView> m_unfilteredView;
   QScopedPointer<PSKReporterWidget> m_pskReporterView;
   QScopedPointer<DXStationMap> m_dxStationMap;
+  QScopedPointer<SpotsMap> m_spotsMap;
   QSet<QString> m_pskReporterReceivers;
   QThread * m_pskReporterThread;
   QDateTime m_ignoreListReset;

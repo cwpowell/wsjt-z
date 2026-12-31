@@ -60,6 +60,7 @@
 #include <QSqlError>
 #include "unfilteredview.h"
 #include "pskreporterwidget.h"
+#include "SpotsMap.h"
 #include "DXStationMap.h"
 
 #include "helper_functions.h"
@@ -600,6 +601,11 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
   m_dxMapLastLogUtc = QDateTime();
   m_dxStationMap->setTickerStats(qso_total, qso_new, m_dxMapStartedUtc, m_dxMapLastLogUtc);
   m_dxStationMap->hide();
+
+  m_spotsMap.reset (new SpotsMap {m_multi_settings});
+  connect (this, &MainWindow::finished, m_spotsMap.data (), &QWidget::close);
+  m_spotsMap->set_station (m_config.my_callsign (), m_config.my_grid ());
+  m_spotsMap->set_miles (m_config.miles ());
 
   m_optimizingProgress.setWindowModality (Qt::WindowModal);
   m_optimizingProgress.setAutoReset (false);
@@ -1400,7 +1406,9 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
   ui->pb_WDReset->setVisible(!m_config.wdResetAnywhere());
 
   if (!m_infoMessageShown) {
-          ZMessage();
+          // once the window is complete: this waits in an event loop, where a
+          // rig error could close a half made window
+          QTimer::singleShot (0, this, &MainWindow::ZMessage);
           m_infoMessageShown = true;
   }
 
@@ -1579,6 +1587,7 @@ MainWindow::~MainWindow()
 //-------------------------------------------------------- writeSettings()
 void MainWindow::writeSettings()
 {
+  if (m_spotsMap) m_spotsMap->save_settings ();
   m_settings->beginGroup("MainWindow");
   if (ui->actionSWL_Mode->isChecked ())
     {
@@ -2159,6 +2168,7 @@ void MainWindow::readSettings()
   // Z
   if (showRawView) on_actionUnfiltered_View_triggered();
   if (showPskView && m_config.spot_to_psk_reporter()) on_actionPSKReporter_triggered();
+  if (m_multi_settings->common_value ("SpotsMapVisible", false).toBool ()) on_actionSpotsMap_triggered ();
   if (m_TxFirstLock) ui->txFirstCheckBox->setStyleSheet("background-color: #ff0000;");
 }
 
@@ -2782,6 +2792,8 @@ void MainWindow::on_actionSettings_triggered()               //Setup Dialog
     if (m_config.my_callsign () != callsign || m_config.my_grid () != my_grid) {
       statusUpdate ();
     }
+    m_spotsMap->set_station (m_config.my_callsign (), m_config.my_grid ());
+    m_spotsMap->set_miles (m_config.miles ());
     on_dxGridEntry_textChanged (m_hisGrid); // recalculate distances in case of units change
     enable_DXCC_entity (m_config.DXCC ());  // sets text window proportions and (re)inits the logbook
 
@@ -3615,7 +3627,7 @@ void MainWindow::createStatusBar()                           //createStatusBar
   band_hopping_label.setFrameStyle (QFrame::Panel | QFrame::Sunken);
 
   swr_label.setAlignment (Qt::AlignHCenter);
-  swr_label.setMinimumSize (QSize {60, 18});
+  swr_label.setMinimumSize (QSize {110, 18});
   swr_label.setFrameStyle (QFrame::Panel | QFrame::Sunken);
   swr_label.hide ();
   statusBar()->addPermanentWidget (&swr_label);
@@ -3927,6 +3939,7 @@ void MainWindow::closeEvent(QCloseEvent * e)
 {
   m_valid = false;              // suppresses subprocess errors
   m_config.transceiver_offline ();
+  for (auto * box : findChildren<QMessageBox *> ("ZMessage")) box->close ();
   writeSettings ();
   if(m_astroWidget) m_astroWidget.reset ();
   m_guiTimer.stop ();
@@ -7285,6 +7298,7 @@ void MainWindow::guiUpdate()
 
     if(m_mode=="FST4") chk_FST4_freq_range();
     m_currentBand=m_config.bands()->find(m_freqNominal);
+    m_spotsMap->set_band (m_currentBand);
     // Z
     /*
     if( SpecOp::HOUND == m_specOp ) {
@@ -11258,7 +11272,7 @@ void MainWindow::handle_rf_power_setting (double value, bool milliwatts)
       configure_power_slider ();
     }
   if (!m_rf_slider || value < 0.) return;
-  auto const rig = m_k4 ? QStringLiteral ("K4") : QStringLiteral ("K3");
+  auto const rig = m_k4 ? QStringLiteral ("K4") : tr ("radio");
   auto const display = m_k4 ? format_k4_power (value, milliwatts)
                             : QStringLiteral ("%1 W").arg (qRound (value));
   ui->label_16->setText (display);
@@ -11282,10 +11296,11 @@ void MainWindow::handle_rf_power_setting (double value, bool milliwatts)
 void MainWindow::handle_tx_meter (double watts, double swr)
 {
   bool const reading = swr >= 1.;
-  swr_label.setText (reading ? tr ("SWR %1").arg (swr, 0, 'f', 1) : tr ("SWR -"));
+  auto const swr_text = reading ? tr ("SWR %1").arg (swr, 0, 'f', 1) : tr ("SWR -");
+  swr_label.setText (watts > 0. ? tr ("%1 W  %2").arg (watts, 0, 'f', watts < 9.95 ? 1 : 0).arg (swr_text)
+                                : swr_text);
   swr_label.setStyleSheet (swr >= 3. ? "QLabel{color: #ffffff; background-color: #ff0000}" : "");
-  swr_label.setToolTip (reading && watts > 0. ? tr ("About %1 W forward").arg (qRound (watts))
-                                              : tr ("SWR while transmitting"));
+  swr_label.setToolTip (tr ("Power out (approximate) and SWR from the radio's meter while transmitting"));
 }
 
 void MainWindow::handle_transceiver_failure (QString const& reason)
@@ -15814,7 +15829,13 @@ void MainWindow::ZMessage ()
         "<p><i>Special thanks to all our beta testers for their contributions and feedback.</i></p>"
     ).arg(revText);
 
-    MessageBox::information_message(this, message);
+    // not modal, so that it never holds up a rig error or a change of
+    // configuration; closeEvent() closes it
+    auto * box = new MessageBox {MessageBox::Information, message, MessageBox::Ok, this};
+    box->setObjectName ("ZMessage");
+    box->setAttribute (Qt::WA_DeleteOnClose);
+    box->setWindowModality (Qt::NonModal);
+    box->show ();
 }
 
 void MainWindow::on_actionAbout_WSJT_Z_triggered ()
@@ -16219,6 +16240,18 @@ void MainWindow::on_actionDXStationMap_triggered() {
             m_dxStationMap->activateWindow();
         }
     }
+}
+
+void MainWindow::on_actionSpotsMap_triggered ()
+{
+  if (m_spotsMap->isVisible ())
+    {
+      m_spotsMap->hide ();
+      return;
+    }
+  m_spotsMap->showNormal ();
+  m_spotsMap->raise ();
+  m_spotsMap->activateWindow ();
 }
 
 void MainWindow::updateQsoCounter(bool increment) {

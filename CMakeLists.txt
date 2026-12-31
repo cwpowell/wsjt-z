@@ -301,6 +301,9 @@ set (wsjtx_CXXSRCS
   widgets/messageaveraging.cpp
   widgets/activeStations.cpp
   widgets/DXStationMap.cpp
+  widgets/SpotsMap.cpp
+  widgets/SpotsMapGeoData.cpp
+  Network/MqttClient.cpp
   widgets/QSYMessage.cpp
   widgets/QSYMessageCreator.cpp
   widgets/qsymonitor.cpp

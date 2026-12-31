@@ -33,6 +33,7 @@ private Q_SLOTS:
   void opus_transmit_has_protected_monitor();
   void guard_calibrates_to_low_edge_of_alc_5();
   void guard_trips_on_emergency_alc();
+  void guard_waits_five_seconds_for_alc();
 };
 
 void K4RemoteTests::tls_backend_supports_psk() {
@@ -287,6 +288,20 @@ void K4RemoteTests::guard_calibrates_to_low_edge_of_alc_5() {
     QCOMPARE(alc(), 5);
     QVERIFY2(drive() - edge <= 1.05, qPrintable(QString::number(drive() - edge)));
   }
+}
+
+void K4RemoteTests::guard_waits_five_seconds_for_alc() {
+  auto control = std::make_shared<K4RemoteTxControl>();
+  K4RemoteTxGuard guard{control};
+  QVERIFY(guard.begin(3, 0));
+  guard.meter(QStringLiteral("TM004000000000"), 100);
+  for (qint64 now = 100; now < 5100; now += 50) {
+    guard.audio_accepted(now);
+    QCOMPARE(guard.tick(now), K4RemoteTxGuard::Action::None);
+  }
+  guard.audio_accepted(5100);
+  QCOMPARE(guard.tick(5100), K4RemoteTxGuard::Action::Tripped);
+  QVERIFY(!control->allows(3));
 }
 
 void K4RemoteTests::guard_trips_on_emergency_alc() {

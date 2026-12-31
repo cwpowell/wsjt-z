@@ -38,3 +38,4 @@ CLAUDE.local.md
 /build-macports/
 /build-k4-tests/
 /build-windows/
+.DS_Store

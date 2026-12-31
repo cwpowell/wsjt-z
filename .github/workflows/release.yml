@@ -1,6 +1,6 @@
 name: Build and release
 
-# Pushing a tag such as v2.0.23-k4.1 builds everything and publishes a beta
+# Pushing a tag such as v2.0.23-TCI-beta.2 builds everything and publishes a beta
 # release under that tag. "Run workflow" on the Actions page only builds; the
 # results are then attached to that run.
 #
@@ -9,7 +9,7 @@ name: Build and release
 on:
   workflow_dispatch:
   push:
-    tags: ['v*-k4.*']
+    tags: ['v*-k4.*', 'v*-TCI-*']
 
 permissions:
   contents: read

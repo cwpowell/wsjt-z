@@ -1,13 +1,14 @@
-# WSJT-Z Quickstart for the Elecraft K3 and K4
+# WSJT-Z Quickstart for the Elecraft K3 and K4 and the Yaesu FT-991A
 
-WSJT-Z runs FT8, FT4 and the other WSJT-X modes on an Elecraft K4 or K3 over
-the network, with CAT and audio in one connection. No virtual sound cards or
+WSJT-Z runs FT8, FT4 and the other WSJT-X modes on an Elecraft K4 or K3, or a
+Yaesu FT-991A, over the network, with CAT and audio in one connection. No virtual sound cards or
 audio cables are needed.
 
 | Your radio | How WSJT-Z reaches it | Rig to choose in WSJT-Z |
 | --- | --- | --- |
 | K4 | Straight to the K4's own remote server | Elecraft K4 Remote |
 | K3 with a RemoteRig RRC-1258 | Through k3panel, running on the same computer | TCI Client RX1 |
+| FT-991A | Through FT-991A Companion, running on the same computer | TCI Client RX1 |
 
 This is an unofficial beta. Report problems to the
 [cwpowell/wsjt-z](https://github.com/cwpowell/wsjt-z) repository, not to the
@@ -45,7 +46,7 @@ the applications menu.
 2. Open **Settings**. On a Mac it is in the application menu; on Linux and
    Windows it is under **File**.
 3. On the **General** tab, enter your callsign and grid.
-4. Set up your radio with the K4 or K3 section below.
+4. Set up your radio with its section below.
 
 To use more than one radio, make a profile for each. In the **Configurations**
 menu, open the current profile's submenu, choose **Clone**, then **Rename** the
@@ -104,6 +105,13 @@ server** on its Bridge tab. Start k3panel first, then WSJT-Z.
 
 k3panel's Bridge tab should now say **Receive audio: flowing**.
 
+## Connect an FT-991A through FT-991A Companion
+
+You need [FT-991A Companion](https://github.com/cwpowell/FT-991a-Companion) 1.9
+or later. Start it first, connect it to the radio and turn on its TCI server.
+Then follow the K3 steps for WSJT-Z above, with **TCI Server** set to
+127.0.0.1:40003.
+
 ## Set the levels
 
 **Receive:** with only band noise, the meter at the right of WSJT-Z should read
@@ -124,8 +132,9 @@ stop.
 
 On both radios the Pwr slider is in watts and follows the radio's own control. On
 a K3 it needs a k3panel that can set power; with an older one it is an audio
-level, so leave it at the top. For a K3, SWR shows at the bottom right while you
-transmit, if **Mtr** in k3panel is on Auto or PWR.
+level, so leave it at the top. For a K3, power out and SWR show at the bottom
+right while you transmit, if **Mtr** in k3panel is on Auto or PWR. The K3 reports
+power in coarse steps, so it is approximate. An FT-991A shows both as well.
 
 If a K3 shows no ALC or power, the audio may be far too strong. Turn down
 **Mic gain** on k3panel's Transmit tab, to about 10, and **TX level**, to about 30%.
@@ -145,12 +154,21 @@ to receive.
    the exchange.
 5. When it offers to log the contact, click **OK**.
 
+## See who hears you
+
+**View > Spots Map (who hears me)** shows the stations that reported you to PSK
+Reporter, live, on a map centred on your grid. The colour is the signal report;
+point at a dot for the details. It starts with the past hour's reports.
+
 ## Use Auto CQ and Auto Call
 
 - **Auto CQ** starts calling CQ as soon as you tick it, and answers stations
   that reply.
 - **Auto Call** answers stations calling CQ that pass your filters.
 - Only one of them can be on at a time.
+- To answer the next caller after a contact instead of calling CQ again, tick
+  **Always respond to stations calling us** in Settings > WSJT-Z > Misc. Each
+  profile has its own setting.
 
 To stop, untick the box and press **Halt Tx**. WSJT-Z also stops by itself when
 its transmit timer runs out; the time left shows as **WD** at the lower right.

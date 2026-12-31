@@ -37,7 +37,7 @@ public:
   // scale, so calibration finds the least drive that reads a steady 5.
   static constexpr int target_alc = 5;
   static constexpr int stop_alc = 10;
-  static constexpr int meter_timeout_ms = 1500;
+  static constexpr int meter_timeout_ms = 5000;
 
   explicit K4RemoteTxGuard(std::shared_ptr<K4RemoteTxControl>);
 

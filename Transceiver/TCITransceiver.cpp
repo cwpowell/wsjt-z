@@ -834,7 +834,7 @@ void TCITransceiver::onMessageReceived(const QString &str)
         printf("%s CmdVersion : %s\n",QDateTime::QDateTime::currentDateTimeUtc().toString("hh:mm:ss.zzz").toStdString().c_str(),args.join("|").toStdString().c_str());
         if(args.at(0)=="ExpertSDR3") ESDR3 = true;
         else if (args.at(0)=="Thetis") HPSDR = true;
-        else if (args.at(0)=="k3panel" && args.value(1).toDouble() >= 2.) rf_drive_ = true;
+        else if ((args.at(0)=="k3panel" || args.at(0)=="ft991a-panel") && args.value(1).toDouble() >= 2.) rf_drive_ = true;
         break;
       case Cmd_Device:
         printf("%s CmdDevice : %s\n",QDateTime::QDateTime::currentDateTimeUtc().toString("hh:mm:ss.zzz").toStdString().c_str(),args.join("|").toStdString().c_str());
